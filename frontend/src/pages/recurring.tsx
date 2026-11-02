@@ -54,6 +54,7 @@ import { CardRecurringSection } from '@/components/card-recurring-section'
 import { PayeeSelect } from '@/components/payee-select'
 import { CategorySelect } from '@/components/category-select'
 import { CurrencySelect } from '@/components/currency-select'
+import { PayeeIcon } from '@/components/payee-icon'
 import { DatePickerInput } from '@/components/ui/date-picker-input'
 import { usePrivacyMode } from '@/hooks/use-privacy-mode'
 import { useAuth } from '@/contexts/auth-context'
@@ -257,24 +258,30 @@ function RecurringTab() {
     ),
   })
 
+  // A transfer into a loan moves the loan pages and the asset equity they feed
+  // too, on top of the money views.
+  const invalidateAfterChange = () => {
+    invalidateFinancialQueries(queryClient)
+    queryClient.invalidateQueries({ queryKey: ['recurring'] })
+    queryClient.invalidateQueries({ queryKey: ['assets'] })
+  }
+
   const createMutation = useMutation({
     mutationFn: (data: Partial<RecurringTransaction>) => recurringApi.create(data),
     onSuccess: () => {
-      invalidateFinancialQueries(queryClient)
-      queryClient.invalidateQueries({ queryKey: ['recurring'] })
+      invalidateAfterChange()
       setDialogOpen(false)
       setDuplicating(null)
       toast.success(t('recurring.created'))
     },
-    onError: () => toast.error(t('common.error')),
+    onError: (err: unknown) => toast.error(extractApiError(err, t('common.error'))),
   })
 
   const updateMutation = useMutation({
     mutationFn: ({ id, ...data }: Partial<RecurringTransaction> & { id: string }) =>
       recurringApi.update(id, data),
     onSuccess: () => {
-      invalidateFinancialQueries(queryClient)
-      queryClient.invalidateQueries({ queryKey: ['recurring'] })
+      invalidateAfterChange()
       setDialogOpen(false)
       setEditing(null)
       toast.success(t('recurring.updated'))
@@ -287,8 +294,7 @@ function RecurringTab() {
   const deleteMutation = useMutation({
     mutationFn: (id: string) => recurringApi.delete(id),
     onSuccess: () => {
-      invalidateFinancialQueries(queryClient)
-      queryClient.invalidateQueries({ queryKey: ['recurring'] })
+      invalidateAfterChange()
       setDeletingRecurring(null)
       toast.success(t('recurring.deleted'))
     },
@@ -300,8 +306,7 @@ function RecurringTab() {
   const generateMutation = useMutation({
     mutationFn: () => recurringApi.generate(),
     onSuccess: (data) => {
-      invalidateFinancialQueries(queryClient)
-      queryClient.invalidateQueries({ queryKey: ['recurring'] })
+      invalidateAfterChange()
       toast.success(t('recurring.generated', { count: data.generated }))
     },
     onError: () => toast.error(t('common.error')),
@@ -332,6 +337,10 @@ function RecurringTab() {
       await queryClient.invalidateQueries({ queryKey: ['recurring'] })
     },
   })
+  const categoryById = useMemo(
+    () => new Map((categoriesList ?? []).map((c) => [c.id, c])),
+    [categoriesList],
+  )
 
   const frequencyLabel = (f: string) => {
     const map: Record<string, string> = {
@@ -744,7 +753,8 @@ type RecurringFormProps = {
   categories: Category[]
   categoryGroups: CategoryGroup[]
   currentCategory?: Category
-  accounts: { id: string; name: string; display_name?: string | null }[]
+  // Fork: `position` orders the accounts as the user arranged them.
+  accounts: { id: string; name: string; display_name?: string | null; position?: number | null }[]
   /** The account of the bill being edited, offered even when it is closed. */
   currentAccount?: Pick<Account, 'id' | 'name' | 'display_name' | 'is_closed'>
   onSave: (data: Partial<RecurringTransaction>) => void
@@ -1276,6 +1286,7 @@ function RecurringFormFields({
               value={payeeId}
               onChange={setPayeeId}
               payees={payeesList}
+              creatable
               className="border-muted-foreground text-foreground"
             />
             <p className="text-xs text-muted-foreground">{t('recurring.expectedPayeeHelp')}</p>
@@ -1305,10 +1316,10 @@ function RecurringFormFields({
         </div>
       </div>
       <div className="flex items-start gap-3">
-          <Switch id="recurring-autoGenerate" checked={autoGenerate} onCheckedChange={setAutoGenerate} aria-labelledby="recurring-autoGenerate-label" />
+          <Switch id="recurring-autoGenerate" checked={isTransfer ? false : autoGenerate} disabled={isTransfer} onCheckedChange={setAutoGenerate} aria-labelledby="recurring-autoGenerate-label" />
           <div>
             <Label id="recurring-autoGenerate-label" htmlFor="recurring-autoGenerate">{t('recurring.autoGenerate')}</Label>
-            <span id="recurring-autoGenerate-help" className="block text-xs text-muted-foreground">{t('recurring.autoGenerateHelp')}</span>
+            <span id="recurring-autoGenerate-help" className="block text-xs text-muted-foreground">{isTransfer ? t('recurring.transferAutoGenerateHelp') : t('recurring.autoGenerateHelp')}</span>
           </div>
         </div>
       {recurring && (

@@ -14648,7 +14648,7 @@ async def test_sync_charge_in_another_currency_lets_a_placeholders_payout_go(
 ):
     """A USD credit bill answered by a BRL charge (#1073): the payout cannot
     be read through a credit in another currency, so it stays on its holding
-    as entered, paid on the credit's date (the placeholder keeps its own)."""
+    as entered, paid on the credit's date (fork: the placeholder takes it too)."""
     charge = TransactionData(
         external_id="s-div", description="FII RENDIMENTO", amount=Decimal("490.00"),
         date=date(2025, 1, 11), type="credit", status="posted", currency="BRL",
@@ -14660,7 +14660,7 @@ async def test_sync_charge_in_another_currency_lets_a_placeholders_payout_go(
 
     row = await session.get(Transaction, placeholder_id, populate_existing=True)
     assert row is not None
-    assert (row.external_id, row.currency, row.date) == ("s-div", "BRL", date(2025, 1, 10))
+    assert (row.external_id, row.currency, row.date) == ("s-div", "BRL", date(2025, 1, 11))
     payout = await _payout_of(session, asset_id)
     assert (payout.cash_transaction_id, payout.cash_amount, payout.date) == (
         None, None, row.date,
