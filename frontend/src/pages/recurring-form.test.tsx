@@ -201,13 +201,16 @@ describe('RecurringForm yearly schedules', () => {
 })
 
 describe('RecurringForm end date', () => {
+  // Fork: the end date is asked for once "Ends" is set to a date (carry 14).
   function endDateButton() {
-    return screen.getByRole('button', { name: new RegExp(t('recurring.endDate').replace(/[()]/g, '\\$&')) })
+    return screen.getByRole('button', { name: new RegExp(t('recurring.endDateLabel').replace(/[()]/g, '\\$&')) })
   }
 
   it('offers no day before the start date', async () => {
     const { user } = renderForm({ ...recurring(100), start_date: '2026-03-15' })
 
+    await user.click(screen.getByRole('combobox', { name: t('recurring.ends') }))
+    await user.click(screen.getByRole('option', { name: t('recurring.endsOnDate') }))
     await user.click(endDateButton())
 
     // The calendar opens on the start's month with the days before it off.

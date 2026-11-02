@@ -53,8 +53,9 @@ from app.services.recurring_transaction_service import (
     MAX_EFFECTIVE_SHIFT_DAYS,
     get_occurrences_in_range,
     occurrence_rules,
+    recurring_legs,
 )
-from app.services.asset_service import get_asset_values_at
+from app.services.asset_service import get_asset_values_at, linked_holdings_values
 from app.services.fx_rate_service import RateBook, _resolve_rate, convert
 from app.services.loan_schedule import add_months
 from app.services.viewer_currency import viewer_currency
@@ -214,7 +215,12 @@ async def _get_recurring_projections(
         .where(*filters)
     )
     if account_ids:
-        stmt = stmt.where(RecurringTransaction.account_id.in_(account_ids))
+        stmt = stmt.where(
+            or_(
+                RecurringTransaction.account_id.in_(account_ids),
+                RecurringTransaction.transfer_account_id.in_(account_ids),
+            )
+        )
     result = await session.execute(stmt)
     recurring_list = list(result.scalars().all())
     card_cycles = (
@@ -259,6 +265,33 @@ async def _get_recurring_projections(
         )
         for occ_date, report_date in occurrences:
             if (rec.id, occ_date) in materialized_occurrences:
+                continue
+            # Fork: a standard transfer is projected leg by leg too.
+            if rec.transfer_account_id is not None:
+                for leg in recurring_legs(rec):
+                    if account_ids is not None and leg.account_id not in account_ids:
+                        continue
+                    leaves_scope = keep_external and (
+                        rec.transfer_account_id not in account_ids
+                        if leg.account_id == rec.account_id
+                        else rec.account_id not in account_ids
+                    )
+                    if leg.is_transfer and not include_transfer_like and not leaves_scope:
+                        continue
+                    projections.append({
+                        "category_id": leg.category_id,
+                        "amount": float(leg.amount),
+                        "type": leg.type,
+                        "currency": rec.currency,
+                        "date": occ_date,
+                        **({"recurring_transaction_id": rec.id} if with_recurring_id else {}),
+                    })
+                continue
+            if keep_external and rec.id in transfer_like_ids and not (
+                rec.account_id in account_ids
+                and rec.transfer_account_id is not None
+                and rec.transfer_account_id not in account_ids
+            ):
                 continue
             for part_category_id, part_amount in parts:
                 projections.append({
