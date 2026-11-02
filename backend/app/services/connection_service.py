@@ -111,7 +111,7 @@ from app.services import loan_schedule
 from app.services import oauth_state
 from app.services import admin_service
 from app.services import quota_service
-from app.services import asset_income_service, category_line_service, notification_service, reconciliation_service, recurring_match_service
+from app.services import asset_income_service, category_line_service, forecast_service, notification_service, reconciliation_service, recurring_match_service
 from app.services import recurring_detection_service
 from app.services.card_credits import (
     bill_closing_date,
@@ -12042,6 +12042,10 @@ async def _sync_connection(
                 .all()
             )
             await reconciliation_service.match_incoming(
+                session, workspace_id, landed
+            )
+            # Fork: settle the Forecast page's expected payments too.
+            await forecast_service.match_expected_payments(
                 session, workspace_id, landed
             )
 
