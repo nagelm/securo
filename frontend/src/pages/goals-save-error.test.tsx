@@ -46,7 +46,7 @@ async function saveNewGoal() {
 
   await user.click(await screen.findByRole('button', { name: t('goals.add') }))
   await user.type(screen.getByLabelText(t('goals.name')), 'Trip')
-  await user.type(screen.getByLabelText(t('goals.targetAmount')), '100')
+  await user.type(screen.getByLabelText(t('goals.savings.totalTarget')), '100')
   await user.click(screen.getByRole('button', { name: t('common.save') }))
   await waitFor(() => expect(api.goals.create).toHaveBeenCalled())
 }
