@@ -2,6 +2,9 @@ import { getAccountName } from '@/lib/account-utils'
 import { AccountIcon } from '@/components/account-icon'
 import { CategorySplitBadge, TransactionCategoryIcon } from '@/components/category-lines-display'
 import { isSplitByCategory } from '@/lib/category-lines'
+import { PayeeIcon } from '@/components/payee-icon'
+import { TransferAccountsPill, type TransferPillAccount } from '@/components/transfer-accounts-pill'
+import { TransferPairAmounts } from '@/components/transfer-pair-amounts'
 import type { Transaction, Account } from '@/types'
 import { AlertTriangle, ArrowLeftRight, CalendarClock, ChartNoAxesColumn, CircleDashed, Clock, EyeClosed, Paperclip, Repeat } from 'lucide-react'
 import { usePrivacyMode } from '@/hooks/use-privacy-mode'
@@ -40,6 +43,13 @@ interface MobileTransactionRowProps {
   onMakeRecurring?: (tx: Transaction) => void
   /** Show the payee instead of the account name in an account-scoped view. */
   showPayee?: boolean
+  /** Both accounts of a linked transfer; drawn in place of the description. */
+  transferAccounts?: { from: TransferPillAccount; to: TransferPillAccount } | null
+  /**
+   * The credit leg when this row draws a whole transfer (`tx` is then the
+   * debit leg): the amount slot shows both legs and the checkbox selects both.
+   */
+  transferPairIn?: Transaction | null
   /** Localize synthetic opening-balance descriptions only in account detail. */
   localizeOpeningBalance?: boolean
   /**
@@ -65,6 +75,8 @@ export function MobileTransactionRow({
   onClick,
   onMakeRecurring,
   showPayee = false,
+  transferAccounts = null,
+  transferPairIn = null,
   localizeOpeningBalance = false,
   showUnread = false,
 }: MobileTransactionRowProps) {
@@ -93,7 +105,8 @@ export function MobileTransactionRow({
   const showUnreadDot = showUnread && tx.is_read === false && !tx.is_shared
   const showSplitBadge = isSplitByCategory(tx)
   const showReimbursementBadge = isFullyAllocatedReimbursement(tx)
-  const showTransferIcon = isTransferTransaction(tx)
+  // Fork: the from-to pill already says it is a transfer.
+  const showTransferIcon = isTransferTransaction(tx) && !transferAccounts
   const showExcludedIcon = tx.exclude_from_pnl && !tx.is_ignored
   const showUnpaidIcon = tx.is_paid === false
   const showRecurringBadge = tx.recurring_transaction_id != null && !virtual
@@ -145,6 +158,7 @@ export function MobileTransactionRow({
               e.stopPropagation()
               onSelect(tx.id, e.shiftKey)
             }}
+            aria-label={transferPairIn ? t('transactions.selectTransferPair') : undefined}
             className="h-4 w-4 rounded border-border accent-primary cursor-pointer"
           />
         </div>
@@ -170,9 +184,17 @@ export function MobileTransactionRow({
         {/* Description gets its own line with the row's full width: sharing
             it with the badges left it a few characters wide on a phone and
             broke words in the middle (#433). The badges wrap below. */}
-        <p className={`text-sm font-semibold text-foreground leading-tight ${hasWordBreaks(description) ? 'break-words whitespace-normal' : 'truncate'}`}>
-          {description}
-        </p>
+        {transferAccounts ? (
+          <TransferAccountsPill
+            from={transferAccounts.from}
+            to={transferAccounts.to}
+            description={description}
+          />
+        ) : (
+          <p className={`text-sm font-semibold text-foreground leading-tight ${hasWordBreaks(description) ? 'break-words whitespace-normal' : 'truncate'}`}>
+            {description}
+          </p>
+        )}
         {hasBadges && (
           <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5" data-testid="transaction-badges">
             {showGroupBadge && (
@@ -245,8 +267,11 @@ export function MobileTransactionRow({
           </div>
         )}
 
-        {/* Account row or payee row */}
-        {showPayee ? (
+        {/* Account row or payee row. A transfer pill already names both
+            accounts, so its row shows the bank's own description instead. */}
+        {transferAccounts ? (
+          <p className="text-xs text-muted-foreground mt-0.5 truncate">{tx.description}</p>
+        ) : showPayee ? (
           (tx.payee_name || tx.payee) && (tx.payee_name || tx.payee) !== tx.description ? (
             <p className="text-xs text-muted-foreground mt-0.5 truncate">
               {tx.payee_name || tx.payee}
@@ -273,7 +298,18 @@ export function MobileTransactionRow({
         <ReportingDateBadge tx={tx} locale={dateLocale ?? locale} />
       </div>
 
-      {/* Amount */}
+      {/* Amount: a whole transfer shows both legs, out over in. */}
+      {transferPairIn ? (
+        <TransferPairAmounts
+          out={tx}
+          in={transferPairIn}
+          fromName={transferAccounts ? getAccountName(transferAccounts.from) : undefined}
+          toName={transferAccounts ? getAccountName(transferAccounts.to) : undefined}
+          locale={locale}
+          dateLocale={dateLocale ?? locale}
+          className="shrink-0 text-sm"
+        />
+      ) : (
       <div className="shrink-0 text-end">
         <span className={`text-sm font-bold tabular-nums ${amountColor}`}>
           {mask(
@@ -296,6 +332,7 @@ export function MobileTransactionRow({
           </div>
         )}
       </div>
+      )}
 
       {/* The phone list has no context menu, so the bill action sits on the
           row itself. */}
