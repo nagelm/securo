@@ -12,6 +12,8 @@ const { create, update, taxIdKinds } = vi.hoisted(() => ({
 vi.mock('@/lib/api', () => ({
   payees: { create, update },
   fiscal: { taxIdKinds },
+  // Fork: the logo preview reads the favicon size.
+  settings: { logos: vi.fn(async () => ({ logo_size: 64 })) },
 }))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
