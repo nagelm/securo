@@ -126,6 +126,7 @@ import {
   type HoldingSortKey,
   type HoldingSortVariant,
 } from '@/lib/holding-sort'
+import { AssetEquityLine } from '@/components/asset-equity-summary'
 
 // Renders a logo image when one is available, falling back to the asset's
 // type-based Lucide icon on missing URL or broken image. Uses the type's
@@ -536,6 +537,10 @@ export default function AssetsPage() {
     const allowed = new Set(activeWalletIds)
     return (rawAssetsList ?? []).filter((a) => a.group_id && allowed.has(a.group_id))
   }, [rawAssetsList, activeWalletIds])
+  // Deleting an asset unlinks the loans secured against it; the dialog says how many.
+  const deletingLinkedLoanCount = deletingId
+    ? (rawAssetsList ?? []).find((a) => a.id === deletingId)?.linked_loans?.length ?? 0
+    : 0
 
   const exchangeRatesNeedSetup = useExchangeRatesNeedSetup(assetsList, userCurrency)
 
@@ -664,6 +669,8 @@ export default function AssetsPage() {
     mutationFn: (id: string) => assets.delete(id),
     onSuccess: () => {
       refetchAssetViews()
+      // Loans secured against the asset were unlinked.
+      if (deletingLinkedLoanCount > 0) queryClient.invalidateQueries({ queryKey: ['accounts'] })
       setDeletingId(null)
       if (expandedId === deletingId) setExpandedId(null)
       toast.success(t('assets.deleted'))
@@ -1285,6 +1292,7 @@ export default function AssetsPage() {
     // screen, so the row just asks how old it is.
     const staleValueDate =
       isSynced && today ? getStaleProviderValueDate(asset, today) : null
+    const hasLinkedLoans = (asset.linked_loans?.length ?? 0) > 0
 
     const label = getAssetLabel(asset)
     const displayName = label.primary
@@ -1354,7 +1362,7 @@ export default function AssetsPage() {
                   <Badge variant="outline" className="text-[9px] px-1 py-0 text-rose-600 border-rose-200">{t('assets.sold')}</Badge>
                 )}
                 {isProviderOwned && (
-                  <Badge variant="outline" className="text-[9px] px-1 py-0 text-sky-600 border-sky-200">{t('assets.synced')}</Badge>
+                  <Badge variant="outline" className="text-[9px] px-1 py-0 text-sky-600 border-sky-200" title={asset.account_external_id ? t('assets.inAccountBalance') : undefined}>{t('assets.synced')}</Badge>
                 )}
               </div>
               <span className="text-[11px] text-muted-foreground truncate block">{label.secondary ?? t(`assets.type${asset.type.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase()).replace(/^./, c => c.toUpperCase())}`)}</span>
@@ -2553,6 +2561,11 @@ export default function AssetsPage() {
                   ? 'assets.confirmDeleteReserve'
                   : 'assets.confirmDeleteSynced',
               )}
+            </p>
+          )}
+          {deletingLinkedLoanCount > 0 && (
+            <p className="text-sm text-amber-600 dark:text-amber-400" role="note">
+              {t('assets.equity.deleteUnlinksLoans', { count: deletingLinkedLoanCount })}
             </p>
           )}
           <DialogFooter>
