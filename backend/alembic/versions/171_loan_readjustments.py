@@ -1,7 +1,7 @@
 """accounts.loan_readjustments: the corrections of an indexed loan contract
 
 Revision ID: 171
-Revises: 170
+Revises: f024
 """
 
 import sqlalchemy as sa
@@ -9,7 +9,9 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "171"
-down_revision = "170"
+# Fork: after the fork chain's last migration (f024, which follows 170), so
+# the chain stays one line.
+down_revision = "f024"
 branch_labels = None
 depends_on = None
 
