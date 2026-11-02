@@ -15,6 +15,8 @@ import {
   YAxis,
 } from 'recharts'
 import { formatCurrency } from '@/lib/format'
+import { useSeriesToggle, type SeriesToggle } from '@/hooks/use-series-toggle'
+import { ToggleLegend } from '@/components/chart-legend-toggle'
 
 /**
  * In-chat chart, rendered when an assistant message contains a fenced
@@ -128,20 +130,26 @@ function formatYAxis(v: number | string | undefined | null, currency?: string): 
 
 function AgentChartImpl({ spec }: Props) {
   const { t } = useTranslation()
-  if (!spec || !Array.isArray(spec.data) || spec.data.length === 0) {
+  const hasData = !!spec && Array.isArray(spec.data) && spec.data.length > 0
+
+  const series: SeriesSpec[] =
+    spec?.series && spec.series.length > 0
+      ? spec.series
+      : [{ key: 'y' }]
+
+  const seriesWithColor = series.map((s, i) => ({ ...s, color: s.color || PALETTE[i % PALETTE.length] }))
+
+  // Legend toggles: one per series when a legend shows.
+  const toggleKeys = series.length > 1 ? seriesWithColor.map((s) => s.key) : []
+  const toggle = useSeriesToggle(toggleKeys)
+
+  if (!hasData) {
     return (
       <div className="my-3 rounded-md border border-dashed border-border px-3 py-4 text-xs text-muted-foreground text-center">
         {t('agents.chart.noData')}
       </div>
     )
   }
-
-  const series: SeriesSpec[] =
-    spec.series && spec.series.length > 0
-      ? spec.series
-      : [{ key: 'y' }]
-
-  const seriesWithColor = series.map((s, i) => ({ ...s, color: s.color || PALETTE[i % PALETTE.length] }))
 
   return (
     <figure className="my-3 rounded-lg border border-border bg-card overflow-hidden">
@@ -156,7 +164,7 @@ function AgentChartImpl({ spec }: Props) {
       ) : (
         <div className="h-[260px] px-2 pt-3 pb-2">
           <ResponsiveContainer width="100%" height="100%">
-            {renderChart(spec.type, spec.data, seriesWithColor, spec.currency)}
+            {renderChart(spec.type, spec.data, seriesWithColor, toggle, spec.currency)}
           </ResponsiveContainer>
         </div>
       )}
@@ -211,6 +219,7 @@ function renderChart(
   type: ChartType,
   data: Record<string, unknown>[],
   series: ResolvedSeries[],
+  toggle: SeriesToggle,
   currency?: string,
 ) {
   const ChartCmp = type === 'bar' ? BarChart : type === 'area' ? AreaChart : LineChart
@@ -237,16 +246,33 @@ function renderChart(
         contentStyle={tooltipStyle}
         formatter={(v, name) => [formatY(v as number | string | undefined, currency), String(name ?? '')]}
       />
-      {series.length > 1 && <Legend wrapperStyle={{ fontSize: 11 }} />}
+      {series.length > 1 && (
+        <Legend
+          wrapperStyle={{ fontSize: 11 }}
+          content={
+            <ToggleLegend
+              items={series.map((s) => ({
+                key: s.key,
+                label: s.name || s.key,
+                color: s.color,
+                icon: type === 'bar' ? 'rect' : 'line',
+              }))}
+              toggle={toggle}
+            />
+          }
+        />
+      )}
       {series.map((s) => {
         const common = {
           key: s.key,
           dataKey: s.key,
           name: s.name || s.key,
           stroke: s.color,
+          // A hidden series leaves the chart, the axis and the tooltip.
+          hide: toggle.isHidden(s.key),
         }
         if (type === 'bar') {
-          return <Bar key={s.key} dataKey={s.key} name={s.name || s.key} fill={s.color} radius={[4, 4, 0, 0]} />
+          return <Bar key={s.key} dataKey={s.key} name={s.name || s.key} fill={s.color} radius={[4, 4, 0, 0]} hide={toggle.isHidden(s.key)} />
         }
         if (type === 'area') {
           return (
