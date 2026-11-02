@@ -35,11 +35,11 @@ depends_on = None
 # than the account's, compared without case like `amount_in_account_currency`.
 BACKFILL_SQL = """
 UPDATE transactions
-SET amount_account = CASE
+SET amount_account = COALESCE(transactions.amount_account, CASE
         WHEN json_typeof(transactions.raw_data::json -> 'amountInAccountCurrency') = 'number'
         THEN round(abs((transactions.raw_data::json ->> 'amountInAccountCurrency')::numeric), 2)
         ELSE transactions.amount_primary
-    END,
+    END),
     amount_account_source = CASE
         WHEN json_typeof(transactions.raw_data::json -> 'amountInAccountCurrency') = 'number'
             THEN 'bank'
@@ -59,10 +59,14 @@ WHERE accounts.id = transactions.account_id
 
 
 def upgrade() -> None:
-    op.add_column(
-        "transactions",
-        sa.Column("amount_account", sa.Numeric(precision=15, scale=2), nullable=True),
-    )
+    # Fork: f022 (carry/01-migrations) added and filled `amount_account`
+    # already. Its figures stay; the backfill only fills rows it left empty.
+    columns = {c["name"] for c in sa.inspect(op.get_bind()).get_columns("transactions")}
+    if "amount_account" not in columns:
+        op.add_column(
+            "transactions",
+            sa.Column("amount_account", sa.Numeric(precision=15, scale=2), nullable=True),
+        )
     op.add_column(
         "transactions",
         sa.Column("amount_account_source", sa.String(length=8), nullable=True),
