@@ -101,14 +101,20 @@ class RecurringTransactionCreate(BaseModel):
     end_date: Optional[_Date] = None
     account_id: uuid.UUID
     category_id: Optional[uuid.UUID] = None
+    payee_id: Optional[uuid.UUID] = None  # Fork: validated to the workspace
     skip_first: bool = False  # Set true when first occurrence already created as a transaction
-    auto_generate: bool = True  # Materialize occurrences; when false, wait for the real charge
+    # Materialize occurrences; when false, wait for the real charge. Fork: a
+    # transfer is always false.
+    auto_generate: bool = True
     # A copy of a paused bill starts paused.
     is_active: bool = True
     # The existing transaction this bill is made from. It is linked to the new
     # bill, so it stops offering "make recurring" and counts as the first
     # occurrence the series already has.
     source_transaction_id: Optional[uuid.UUID] = None
+    # Fork: `transfer_account_id` makes this a transfer from `account_id` to
+    # that other own account.
+    transfer_account_id: Optional[uuid.UUID] = None
     # Split across categories; every occurrence starts with these parts.
     category_lines: Optional[TransactionCategoryLinesInput] = None
 
@@ -150,9 +156,12 @@ class RecurringTransactionUpdate(BaseModel):
     end_date: Optional[_Date] = None
     account_id: Optional[uuid.UUID] = None
     category_id: Optional[uuid.UUID] = None
+    payee_id: Optional[uuid.UUID] = None  # Fork: null clears it
     is_active: Optional[bool] = None
     auto_generate: Optional[bool] = None
     category_lines: Optional[TransactionCategoryLinesInput] = None
+    # Fork: null makes a transfer a plain payment again.
+    transfer_account_id: Optional[uuid.UUID] = None
 
     # The column is NOT NULL: an explicit null or an empty code is a 422, not
     # a 500 at commit. Leaving it out changes nothing.
@@ -210,6 +219,13 @@ class RecurringTransactionRead(BaseModel):
     # "detected" when Securo created it from a pattern in the transactions
     # (ADR 0077); null when a person made it.
     source: Optional[str] = None
+    transfer_account_id: Optional[uuid.UUID] = None
+    # Fork: the payee and how it is drawn, as on a transaction
+    # (app.services.payee_display).
+    payee_id: Optional[uuid.UUID] = None
+    payee_name: Optional[str] = None
+    payee_logo_url: Optional[str] = None
+    payee_icon: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 

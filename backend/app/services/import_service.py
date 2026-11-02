@@ -2673,6 +2673,7 @@ async def import_transactions(
             txn_data.date,
             preview.description,
             pool=incoming_pool,
+            payee_id=import_payee_id or preview.payee_id,
         )
         if placeholder and not placeholder.is_ignored:
             placeholder.source = source
@@ -2687,11 +2688,10 @@ async def import_transactions(
             placeholder.is_read = False
             # The rules already ran, against the incoming charge, to build
             # `preview`. Fold that result in rather than re-running them
-            # against the placeholder: its description is the recurring
-            # definition's own wording, so conditions written for the bank's
-            # text would no longer match. Everything the user can already see
-            # wins, the charge only fills what is still empty, and only its
-            # provenance is recorded outright.
+            # against the placeholder. Fork: the bank's row replaces the
+            # placeholder, so its date, wording (after rules) and counterparty
+            # win; only what the user chose for the occurrence (category,
+            # payee entity, notes) carries over when the charge has none.
             placeholder.original_description = txn_data.description
             if txn_data.external_id:
                 # It keeps the bill's payee: the statement row it now stands
@@ -2707,6 +2707,10 @@ async def import_transactions(
             # the account's own (#1073): the row takes the charged currency.
             currency_changed = placeholder.currency != txn_currency
             placeholder.currency = txn_currency
+            placeholder.description = preview.description
+            placeholder.description_is_rule_managed = preview.description_is_rule_managed
+            placeholder.date = incoming.date
+            placeholder.effective_date = incoming.effective_date
             amount_changed = (
                 as_stored_amount(Decimal(str(placeholder.amount)))
                 != as_stored_amount(Decimal(str(txn_data.amount)))
@@ -2786,10 +2790,13 @@ async def import_transactions(
             txn_data.date,
             preview.description,
             pool=incoming_pool,
+            payee_id=import_payee_id or preview.payee_id,
         )
         incoming.recurring_transaction_id = (
             recurring_link.id if recurring_link else None
         )
+        if recurring_link is not None:
+            recurring_match_service.carry_payee(recurring_link, incoming)
         if txn_data.fx_rate:
             incoming.fx_rate_used = txn_data.fx_rate
             incoming.amount_primary = bounded_conversion(

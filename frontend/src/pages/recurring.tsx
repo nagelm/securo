@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { useDisplayLocale, useDisplayLocaleSettled, useDateLocale } from '@/hooks/use-display-locale'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
-import { categories as categoriesApi, categoryGroups as categoryGroupsApi, recurring as recurringApi, accounts as accountsApi, currencies as currenciesApi } from '@/lib/api'
+import { categories as categoriesApi, categoryGroups as categoryGroupsApi, recurring as recurringApi, accounts as accountsApi, currencies as currenciesApi, payees as payeesApi } from '@/lib/api'
 import { extractApiError } from '@/lib/api-errors'
 import { localDateString } from '@/lib/date-utils'
 import { invalidateFinancialQueries } from '@/lib/invalidate-queries'
@@ -28,6 +28,7 @@ import type {
   Category,
   CategoryGroup,
   CategoryLineShareType,
+  Payee,
   RecurringPriceChange,
   RecurringTransaction,
   TransactionCategoryLine,
@@ -53,6 +54,8 @@ import { RecurringMonthSummary } from '@/components/recurring-month-summary'
 import { CardRecurringSection } from '@/components/card-recurring-section'
 import { CategorySelect } from '@/components/category-select'
 import { CurrencySelect } from '@/components/currency-select'
+import { PayeeIcon } from '@/components/payee-icon'
+import { PayeeSelect } from '@/components/payee-select'
 import { DatePickerInput } from '@/components/ui/date-picker-input'
 import { usePrivacyMode } from '@/hooks/use-privacy-mode'
 import { useAuth } from '@/contexts/auth-context'
@@ -252,24 +255,36 @@ function RecurringTab() {
     ),
   })
 
+  const { data: payeesList } = useQuery({
+    queryKey: ['payees'],
+    queryFn: payeesApi.list,
+    enabled: dialogOpen,
+  })
+
+  // A transfer into a loan moves the loan pages and the asset equity they feed
+  // too, on top of the money views.
+  const invalidateAfterChange = () => {
+    invalidateFinancialQueries(queryClient)
+    queryClient.invalidateQueries({ queryKey: ['recurring'] })
+    queryClient.invalidateQueries({ queryKey: ['assets'] })
+  }
+
   const createMutation = useMutation({
     mutationFn: (data: Partial<RecurringTransaction>) => recurringApi.create(data),
     onSuccess: () => {
-      invalidateFinancialQueries(queryClient)
-      queryClient.invalidateQueries({ queryKey: ['recurring'] })
+      invalidateAfterChange()
       setDialogOpen(false)
       setDuplicating(null)
       toast.success(t('recurring.created'))
     },
-    onError: () => toast.error(t('common.error')),
+    onError: (err: unknown) => toast.error(extractApiError(err, t('common.error'))),
   })
 
   const updateMutation = useMutation({
     mutationFn: ({ id, ...data }: Partial<RecurringTransaction> & { id: string }) =>
       recurringApi.update(id, data),
     onSuccess: () => {
-      invalidateFinancialQueries(queryClient)
-      queryClient.invalidateQueries({ queryKey: ['recurring'] })
+      invalidateAfterChange()
       setDialogOpen(false)
       setEditing(null)
       toast.success(t('recurring.updated'))
@@ -282,8 +297,7 @@ function RecurringTab() {
   const deleteMutation = useMutation({
     mutationFn: (id: string) => recurringApi.delete(id),
     onSuccess: () => {
-      invalidateFinancialQueries(queryClient)
-      queryClient.invalidateQueries({ queryKey: ['recurring'] })
+      invalidateAfterChange()
       setDeletingRecurring(null)
       toast.success(t('recurring.deleted'))
     },
@@ -295,12 +309,16 @@ function RecurringTab() {
   const generateMutation = useMutation({
     mutationFn: () => recurringApi.generate(),
     onSuccess: (data) => {
-      invalidateFinancialQueries(queryClient)
-      queryClient.invalidateQueries({ queryKey: ['recurring'] })
+      invalidateAfterChange()
       toast.success(t('recurring.generated', { count: data.generated }))
     },
     onError: () => toast.error(t('common.error')),
   })
+
+  const categoryById = useMemo(
+    () => new Map((categoriesList ?? []).map((c) => [c.id, c])),
+    [categoriesList],
+  )
 
   const frequencyLabel = (f: string) => {
     const map: Record<string, string> = {
@@ -595,6 +613,7 @@ function RecurringTab() {
             )}
             accounts={accountsList ?? []}
             currentAccount={accountsWithClosed?.find((acc) => acc.id === editing?.account_id)}
+            payees={payeesList ?? []}
             onSave={(data) => {
               if (editing) {
                 updateMutation.mutate({ id: editing.id, ...data })
@@ -694,9 +713,12 @@ type RecurringFormProps = {
   categories: Category[]
   categoryGroups: CategoryGroup[]
   currentCategory?: Category
-  accounts: { id: string; name: string; display_name?: string | null }[]
+  // Fork: `position` orders the accounts as the user arranged them.
+  accounts: { id: string; name: string; display_name?: string | null; position?: number | null }[]
   /** The account of the bill being edited, offered even when it is closed. */
   currentAccount?: Pick<Account, 'id' | 'name' | 'display_name' | 'is_closed'>
+  /** Fork: payees to pick from; callers without the list leave it out. */
+  payees?: Payee[]
   onSave: (data: Partial<RecurringTransaction>) => void
   onCancel: () => void
   loading: boolean
@@ -728,6 +750,7 @@ function RecurringFormFields({
   currentCategory,
   accounts,
   currentAccount,
+  payees = [],
   onSave,
   onCancel,
   loading,
@@ -833,6 +856,7 @@ function RecurringFormFields({
   const [startDate, setStartDate] = useState(recurring?.start_date ?? initial?.start_date ?? localDateString())
   const [endDate, setEndDate] = useState(recurring?.end_date ?? initial?.end_date ?? '')
   const [categoryId, setCategoryId] = useState(recurring?.category_id ?? initial?.category_id ?? '')
+  const [payeeId, setPayeeId] = useState(recurring?.payee_id ?? '')
   const [accountId, setAccountId] = useState(recurring?.account_id ?? initial?.account_id ?? '')
   const unlistedAccount =
     currentAccount && !accounts.some((acc) => acc.id === currentAccount.id) ? currentAccount : null
@@ -905,6 +929,7 @@ function RecurringFormFields({
           match_keywords: matchKeywords.trim() || null,
           ...(datesChanged ? { start_date: startDate, end_date: endDate || null } : {}),
           category_id: lineRows ? null : categoryId || null,
+          payee_id: payeeId || null,
           account_id: selectedAccountId || null,
           is_active: isActive,
           auto_generate: autoGenerate,
@@ -921,6 +946,10 @@ function RecurringFormFields({
       <div className="space-y-2">
         <Label htmlFor="recurring-description">{t('recurring.description')}</Label>
         <Input id="recurring-description" value={description} onChange={(e) => setDescription(e.target.value)} required />
+      </div>
+      <div className="space-y-2">
+        <Label>{t('payees.payee')}</Label>
+        <PayeeSelect value={payeeId} onChange={setPayeeId} payees={payees} creatable />
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div className="space-y-2">
@@ -1214,10 +1243,10 @@ function RecurringFormFields({
         </div>
       </div>
       <div className="flex items-start gap-3">
-          <Switch id="recurring-autoGenerate" checked={autoGenerate} onCheckedChange={setAutoGenerate} aria-labelledby="recurring-autoGenerate-label" />
+          <Switch id="recurring-autoGenerate" checked={isTransfer ? false : autoGenerate} disabled={isTransfer} onCheckedChange={setAutoGenerate} aria-labelledby="recurring-autoGenerate-label" />
           <div>
             <Label id="recurring-autoGenerate-label" htmlFor="recurring-autoGenerate">{t('recurring.autoGenerate')}</Label>
-            <span id="recurring-autoGenerate-help" className="block text-xs text-muted-foreground">{t('recurring.autoGenerateHelp')}</span>
+            <span id="recurring-autoGenerate-help" className="block text-xs text-muted-foreground">{isTransfer ? t('recurring.transferAutoGenerateHelp') : t('recurring.autoGenerateHelp')}</span>
           </div>
         </div>
       {recurring && (

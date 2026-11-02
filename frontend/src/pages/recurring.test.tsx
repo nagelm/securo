@@ -17,6 +17,8 @@ const api = vi.hoisted(() => ({
   categoryGroups: { list: vi.fn() },
   accounts: { list: vi.fn() },
   currencies: { list: vi.fn() },
+  // Fork: the recurring form picks a payee (carry 14).
+  payees: { list: vi.fn(async () => []) },
   recurring: {
     list: vi.fn(),
     create: vi.fn(),

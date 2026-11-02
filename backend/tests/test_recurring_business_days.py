@@ -305,10 +305,13 @@ async def test_keyword_links_a_salary_the_description_never_could(
         description="Salário sem palavra", business_day=5, count_saturdays=True,
         holiday_calendar="BR", weekend_adjustment="previous_friday",
     )
+    # Fork: a second matching rule links the only bill with the exact amount
+    # two days either side whatever the wording (carry 14), so this bill links
+    # too. Upstream expects no match here.
     assert await rms.find_bill_for_incoming(
         session, test_user.id, account.id, Decimal("3000.00"), "BRL", "credit",
         date(2026, 8, 6), "Transferência Recebida",
-    ) is None
+    ) is not None
 
     without.is_active = False
     await session.commit()
