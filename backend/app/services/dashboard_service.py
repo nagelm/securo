@@ -703,6 +703,7 @@ async def get_summary(
         session, workspace_id, as_of_date=cutoff, primary_currency=primary_currency,
         by_workspace=True,
         group_ids=(asset_group_ids or []) if filtered else None,
+        for_net_worth=True,
     )
 
     cash_balance = balances["cash"]
@@ -1902,6 +1903,12 @@ async def _account_balance_at(
         if cutoff >= today:
             return current_bal
 
+        # An account whose balance is its holdings' value has no transactions
+        # to walk back with; its past is the holdings' value history.
+        held = await linked_holdings_values(session, account, [cutoff])
+        if held is not None:
+            return float(held[cutoff])
+
         status_filter = [] if include_pending else [Transaction.status == "posted"]
         # Subtract activity after cutoff to get the balance AT cutoff
         # Exclude ignored transactions from balance calculation
@@ -2111,9 +2118,19 @@ async def _account_balances_at(
             # less the days on or before the cutoff.
             whole = sum((amount for _, amount in account_days), Decimal("0"))
             upto = _running_totals(account_days, before_today)
+            # Fork: an account whose balance is its holdings' value has no
+            # transactions to walk back with; its past is the holdings' value
+            # history, as in `_account_balance_at`.
+            held = (
+                await linked_holdings_values(session, account, before_today)
+                if before_today else None
+            )
             for cutoff in wanted:
                 if cutoff >= today:
                     balances[(account.id, cutoff)] = current
+                    continue
+                if held is not None:
+                    balances[(account.id, cutoff)] = float(held[cutoff])
                     continue
                 value = current - float(whole - upto[before_index[cutoff]])
                 if not include_pending:
