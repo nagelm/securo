@@ -75,7 +75,8 @@ export function calendarMonthAfter(day: string): string {
  */
 export function projectGoal(goal: Goal, today: string) {
   const projection: AmountPoint[] = []
-  if (!goal.target_date) {
+  // Fork: an ongoing goal has no target amount, so no pace to draw.
+  if (!goal.target_date || goal.target_amount == null) {
     return { projection }
   }
 

@@ -121,7 +121,7 @@ describe('GoalsPage debt payoff goals (#1759)', () => {
     expect(screen.queryByLabelText(t('goals.initialAmount'))).not.toBeInTheDocument()
 
     await user.type(screen.getByLabelText(t('goals.name')), 'Pay off student loan')
-    await user.type(screen.getByLabelText(t('goals.targetAmount')), '0')
+    await user.type(screen.getByLabelText(t('goals.savings.totalTarget')), '0')
 
     // Entering target 0 reveals the optional Starting Balance field
     const initialInput = await screen.findByLabelText(t('goals.initialAmount'))
@@ -150,7 +150,7 @@ describe('GoalsPage debt payoff goals (#1759)', () => {
 
     await user.click(await screen.findByRole('button', { name: t('goals.add') }))
     await user.type(screen.getByLabelText(t('goals.name')), 'Car Loan')
-    await user.type(screen.getByLabelText(t('goals.targetAmount')), '0')
+    await user.type(screen.getByLabelText(t('goals.savings.totalTarget')), '0')
     await user.selectOptions(screen.getByLabelText(t('goals.trackingType')), 'account')
     await user.selectOptions(await screen.findByLabelText(t('goals.account')), 'acc-loan')
 
@@ -178,7 +178,7 @@ describe('GoalsPage debt payoff goals (#1759)', () => {
 
     await user.click(await screen.findByRole('button', { name: t('goals.add') }))
     await user.type(screen.getByLabelText(t('goals.name')), 'Bad Goal')
-    await user.type(screen.getByLabelText(t('goals.targetAmount')), '0')
+    await user.type(screen.getByLabelText(t('goals.savings.totalTarget')), '0')
     await user.click(screen.getByRole('button', { name: t('common.save') }))
 
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(t('goals.invalidTargetAmount')))
@@ -232,7 +232,7 @@ describe('GoalsPage debt payoff goals (#1759)', () => {
     await user.click(await screen.findByRole('button', { name: t('goals.add') }))
     await user.type(screen.getByLabelText(t('goals.name')), 'Student Loan')
 
-    const targetInput = screen.getByLabelText(t('goals.targetAmount'))
+    const targetInput = screen.getByLabelText(t('goals.savings.totalTarget'))
     await user.type(targetInput, '0')
     const initialInput = await screen.findByLabelText(t('goals.initialAmount'))
     await user.type(initialInput, '-10000')
@@ -265,7 +265,7 @@ describe('GoalsPage debt payoff goals (#1759)', () => {
     api.goals.create.mockClear()
     await user.click(await screen.findByRole('button', { name: t('goals.add') }))
     await user.type(screen.getByLabelText(t('goals.name')), 'Vacation Fund')
-    const newTargetInput = screen.getByLabelText(t('goals.targetAmount'))
+    const newTargetInput = screen.getByLabelText(t('goals.savings.totalTarget'))
     await user.type(newTargetInput, '0')
     await user.type(await screen.findByLabelText(t('goals.initialAmount')), '-10000')
     await user.clear(newTargetInput)
@@ -302,7 +302,7 @@ describe('GoalsPage debt payoff goals (#1759)', () => {
 
     // Create mode shows the creation hint
     await user.click(await screen.findByRole('button', { name: t('goals.add') }))
-    await user.type(screen.getByLabelText(t('goals.targetAmount')), '0')
+    await user.type(screen.getByLabelText(t('goals.savings.totalTarget')), '0')
     expect(await screen.findByText(t('goals.initialAmountHint'))).toBeInTheDocument()
     expect(screen.queryByText(t('goals.initialAmountEditHint'))).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: t('common.cancel') }))
