@@ -60,10 +60,11 @@ async function openNewGoal() {
   return rendered
 }
 
+// Fork: the savings goals carry labels the target field "Total target".
 describe('goal amounts in the display format', () => {
   it('reads "10,25" under pt-BR as 10.25', async () => {
     const { user } = await openNewGoal()
-    await user.type(screen.getByLabelText(t('goals.targetAmount')), '10,25')
+    await user.type(screen.getByLabelText(t('goals.savings.totalTarget')), '10,25')
     await user.clear(screen.getByLabelText(t('goals.currentAmount')))
     await user.type(screen.getByLabelText(t('goals.currentAmount')), '1.234,5')
     await user.click(screen.getByRole('button', { name: t('common.save') }))
@@ -74,7 +75,7 @@ describe('goal amounts in the display format', () => {
 
   it('never sends "10.25" under pt-BR as 1025', async () => {
     const { user } = await openNewGoal()
-    await user.type(screen.getByLabelText(t('goals.targetAmount')), '10.25')
+    await user.type(screen.getByLabelText(t('goals.savings.totalTarget')), '10.25')
     await user.click(screen.getByRole('button', { name: t('common.save') }))
 
     await waitFor(() => expect(api.goals.create).toHaveBeenCalled())
@@ -88,7 +89,7 @@ describe('goal amounts in the display format', () => {
     ['10000000000000', t('transactions.amountErrors.tooLarge')],
   ])('shows why the target "%s" is refused and keeps Save off', async (text, message) => {
     const { user } = await openNewGoal()
-    const target = screen.getByLabelText(t('goals.targetAmount'))
+    const target = screen.getByLabelText(t('goals.savings.totalTarget'))
     await user.type(target, text)
 
     expect(target).toHaveAttribute('aria-invalid', 'true')
@@ -99,7 +100,7 @@ describe('goal amounts in the display format', () => {
 
   it('keeps Save off for a bad current amount', async () => {
     const { user } = await openNewGoal()
-    await user.type(screen.getByLabelText(t('goals.targetAmount')), '500')
+    await user.type(screen.getByLabelText(t('goals.savings.totalTarget')), '500')
     await user.clear(screen.getByLabelText(t('goals.currentAmount')))
     await user.type(screen.getByLabelText(t('goals.currentAmount')), '1,2,3')
 
@@ -112,7 +113,7 @@ describe('goal amounts in the display format', () => {
     const { user } = renderWithProviders(<GoalsPage />)
     await user.click(await screen.findByRole('button', { name: t('common.edit') }))
 
-    expect(screen.getByLabelText(t('goals.targetAmount'))).toHaveValue('0')
+    expect(screen.getByLabelText(t('goals.savings.totalTarget'))).toHaveValue('0')
     const initial = screen.getByLabelText(t('goals.initialAmount'))
     expect(initial).toHaveValue('-10000,25')
     expect(screen.getByLabelText(t('goals.currentAmount'))).toHaveValue('-2500,5')
@@ -129,7 +130,7 @@ describe('goal amounts in the display format', () => {
     api.localeSettled = false
     const { user } = await openNewGoal()
 
-    expect(screen.getByLabelText(t('goals.targetAmount'))).toBeDisabled()
+    expect(screen.getByLabelText(t('goals.savings.totalTarget'))).toBeDisabled()
     expect(screen.getByLabelText(t('goals.currentAmount'))).toBeDisabled()
     expect(screen.getByRole('button', { name: t('common.save') })).toBeDisabled()
     await user.click(screen.getByRole('button', { name: t('common.save') }))
