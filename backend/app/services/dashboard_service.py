@@ -331,6 +331,15 @@ async def _get_forecast_transactions(
     return list(result.scalars().all())
 
 
+def _counts_as_user_pnl_row(tx: Transaction) -> bool:
+    """Whether some part of a loaded row counts toward the user's P/L.
+
+    Rows must come with ``account`` and ``category`` loaded, as
+    ``_get_forecast_transactions`` does (see ``user_pnl_parts``).
+    """
+    return bool(user_pnl_parts(tx))
+
+
 async def _sum_to_primary(
     session: AsyncSession,
     buckets: dict[str, float],

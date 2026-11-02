@@ -73,12 +73,20 @@ function formatMoney(value: number, currency: string, locale: string, compact: b
   }).format(value))
 }
 
-/** Sort largest-first, then fold everything past the cap into a single "Other". */
+// Fork: a node under this share of its side is a sliver whose label would
+// collide with its neighbours', so it joins "Other" instead.
+const MIN_NODE_SHARE = 0.02
+
+/** Sort largest-first, then fold slivers and everything past the cap into a single "Other". */
 function collapse(items: ReportCompositionItem[], otherLabel: string): ReportCompositionItem[] {
   const sorted = [...items].sort((a, b) => b.value - a.value)
-  if (sorted.length <= MAX_NODES_PER_SIDE) return sorted
-  const top = sorted.slice(0, MAX_NODES_PER_SIDE - 1)
-  const rest = sorted.slice(MAX_NODES_PER_SIDE - 1)
+  const sideTotal = sorted.reduce((s, c) => s + c.value, 0)
+  const keep = sorted.filter((c, i) => i === 0 || c.value >= sideTotal * MIN_NODE_SHARE)
+  if (keep.length === sorted.length && sorted.length <= MAX_NODES_PER_SIDE) return sorted
+  const room = Math.min(keep.length, MAX_NODES_PER_SIDE - 1)
+  const top = sorted.slice(0, room)
+  const rest = sorted.slice(room)
+  if (rest.length === 0) return top
   const otherValue = rest.reduce((s, c) => s + c.value, 0)
   return [
     ...top,
@@ -98,19 +106,6 @@ export function CashflowSankey({ composition, currency, locale }: CashflowSankey
   const containerRef = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(0)
   const [hover, setHover] = useState<Hover | null>(null)
-
-  // Measured before the first paint, so the chart never shows a blank frame:
-  // the observer's first report comes only after it.
-  useLayoutEffect(() => {
-    const el = containerRef.current
-    if (!el) return
-    setWidth(el.getBoundingClientRect().width)
-    const observer = new ResizeObserver((entries) => {
-      setWidth(entries[0].contentRect.width)
-    })
-    observer.observe(el)
-    return () => observer.disconnect()
-  }, [])
 
   const { nodes: rawNodes, links: rawLinks, hasData } = useMemo(() => {
     const income = collapse(
@@ -238,6 +233,21 @@ export function CashflowSankey({ composition, currency, locale }: CashflowSankey
 
     return { nodes, links, hasData: true }
   }, [composition, t])
+
+  // Measured before the first paint, so the chart never shows a blank frame:
+  // the observer's first report comes only after it.
+  useLayoutEffect(() => {
+    const el = containerRef.current
+    if (!el) return
+    setWidth(el.getBoundingClientRect().width)
+    const observer = new ResizeObserver((entries) => {
+      setWidth(entries[0].contentRect.width)
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+    // Fork: the box only exists once there is data, so measure it again
+    // when data arrives after a render with none.
+  }, [hasData])
 
   // Tall enough that the busier side's nodes don't crowd; grows with node count.
   const maxSide = useMemo(() => {

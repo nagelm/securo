@@ -7,7 +7,8 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import NamedTuple, Optional
 
-from sqlalchemy import String, and_, case, func, literal, not_, or_, select
+from sqlalchemy import String, and_, case, exists, func, literal, not_, or_, select
+from sqlalchemy.orm import aliased
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.app_clock import app_today
@@ -51,6 +52,7 @@ from app.services.account_service import get_account_name
 from app.services.asset_service import (
     _fill_forward_at,
     _load_asset_native_values,
+    counted_in_net_worth,
     counts_in_history,
     held_on,
 )
@@ -77,7 +79,6 @@ from app.services.dashboard_service import (
     _open_on,
 )
 
-CATEGORY_TREND_TOP_N = 11
 
 _ACCOUNT_TYPE_COLORS: dict[str, str] = {
     "checking": "#6366F1",
@@ -148,6 +149,8 @@ async def _get_report_assets(
         Asset.workspace_id == workspace_id,
         counts_in_history(),
         held_on(since),
+        # Fork: a holding an open account's balance already carries is counted there.
+        counted_in_net_worth(),
     )
     if account_ids is not None:
         stmt = stmt.where(Asset.group_id.in_(asset_group_ids or []))
@@ -205,6 +208,7 @@ async def _net_worth_at(
     accounts = [a for a in accounts if _open_on(a, cutoff)]
 
     accounts_total = 0.0
+    investments_total = 0.0
     liabilities_total = 0.0
     composition: list[ReportCompositionItem] = []
 
@@ -247,9 +251,12 @@ async def _net_worth_at(
         # The sign decides the bucket, for every account type: a card or loan
         # in credit (overpaid, refunded after the bill) is money the user
         # holds, and counting it as debt would subtract it from net worth.
-        if bal < 0:
+        # Fork: a loan or card at zero (repaid, or a revolving facility not
+        # drawn) is still listed with the liabilities.
+        is_debt_account = account.type in ("credit_card", "loan") and bal <= 0
+        if is_debt_account or bal < 0:
             liabilities_total += converted_val
-            if converted_val > 0:
+            if converted_val > 0 or is_debt_account:
                 composition.append(ReportCompositionItem(
                     key=key,
                     label=label,
@@ -258,14 +265,20 @@ async def _net_worth_at(
                     group="liabilities",
                 ))
         else:
-            accounts_total += converted_val
+            # Fork: an investment account's value is its holdings, so it sits
+            # with the assets; Accounts is the cash in hand.
+            is_investment = account.type == "investment"
+            if is_investment:
+                investments_total += converted_val
+            else:
+                accounts_total += converted_val
             if converted_val > 0:
                 composition.append(ReportCompositionItem(
                     key=key,
                     label=label,
                     value=round(converted_val, 2),
                     color=_ACCOUNT_TYPE_COLORS.get(account.type, "#6B7280"),
-                    group="accounts",
+                    group="assets" if is_investment else "accounts",
                 ))
 
     # Per-asset composition at the cutoff date, from the same series as the
@@ -310,7 +323,7 @@ async def _net_worth_at(
             if last_items is not None and asset.currency == primary_currency:
                 last_items[key] = (amount, converted, item)
 
-    assets_total = float(assets_sum.quantize(Decimal("0.01")))
+    assets_total = investments_total + float(assets_sum.quantize(Decimal("0.01")))
     net_worth = accounts_total + assets_total - liabilities_total
 
     return ReportDataPoint(
@@ -1278,6 +1291,23 @@ async def get_income_expenses_report(
     # Key: (cat_key, group) -> {label, color, value}
     comp_map: dict[tuple[str, str], dict] = {}
 
+    # Fork: a credit filed in a category that also has spending in the range is
+    # a refund (or a share paid back) of that spending, so it nets against the
+    # expense instead of appearing as income. Categories with credits only
+    # (salary, interest, sales) stay income.
+    for (cat_key, group) in [k for k in comp_map if k[1] == "income"]:
+        expense = comp_map.get((cat_key, "expenses"))
+        if expense is None:
+            continue
+        refund = comp_map.pop((cat_key, "income"))["value"]
+        remainder = expense["value"] - refund
+        if remainder > 0:
+            expense["value"] = remainder
+        else:
+            comp_map.pop((cat_key, "expenses"))
+            if remainder < 0:
+                comp_map[(cat_key, "income")] = {**expense, "value": -remainder}
+
     # Investment-style outflows: transactions in `treat_as_transfer` categories
     # are excluded from P&L by counts_as_user_pnl (an investment application's
     # counterpart is an Asset/Holding, not spending). But for the cashflow Sankey
@@ -1289,6 +1319,21 @@ async def get_income_expenses_report(
     # as a source of money beside income (#1418). Rows, not sums: the two legs
     # of one movement that were never paired are dropped first. What is left
     # of a bill payment or a plain transfer stays out (#251).
+    # Fork: a paired payment from a cash account into a loan or investment
+    # account (loan principal, a fund deposit) is set aside too, so it shows in
+    # this lane instead of swelling the surplus.
+    partner = aliased(Transaction)
+    partner_account = aliased(Account)
+    into_debt_or_investment = and_(
+        Transaction.transfer_pair_id.is_not(None),
+        Account.type.not_in(("loan", "investment")),
+        exists().where(
+            partner.transfer_pair_id == Transaction.transfer_pair_id,
+            partner.id != Transaction.id,
+            partner_account.id == partner.account_id,
+            partner_account.type.in_(("loan", "investment")),
+        ),
+    )
     inv_result = await session.execute(
         with_category_lines(
             select(
@@ -1307,6 +1352,9 @@ async def get_income_expenses_report(
                 amount_expr,
                 Category.source,
                 Category.source_key,
+                # Fork: only the paired payments into a loan or investment
+                # get here paired; they are set aside whatever the category.
+                Transaction.transfer_pair_id.is_not(None),
             ).select_from(Transaction)
         )
         .join(Category, line_category_id() == Category.id)
@@ -1317,7 +1365,7 @@ async def get_income_expenses_report(
             report_date <= axis_end,
             Transaction.source != "opening_balance",
             Transaction.status == "posted",
-            Transaction.transfer_pair_id.is_(None),
+            or_(Transaction.transfer_pair_id.is_(None), into_debt_or_investment),
             Transaction.is_ignored.is_(False),
             Transaction.exclude_from_pnl.is_(False),
             Category.treat_as_transfer.is_(True),
@@ -1331,7 +1379,7 @@ async def get_income_expenses_report(
     # A purchase put in an investment category is a debit there, so it
     # never turns that category's contributions off, and neither does a
     # purchase refunded in full.
-    debit_cat_ids = {row[0] for row in one_sided if row[3] != "credit"}
+    debit_cat_ids = {row[0] for row in one_sided if row[3] != "credit" and not row[-1]}
     debt_cat_ids: set[uuid.UUID] = set()
     if debit_cat_ids:
         is_credit = case((Transaction.type == "credit", 1), else_=0)
@@ -1360,7 +1408,7 @@ async def get_income_expenses_report(
             ).scalars()
         )
     moves: dict[tuple[uuid.UUID, str], list] = {}
-    for cat_id, cat_name, cat_color, txn_type, _stored, account_type, total_amount, cat_source, cat_source_key in (
+    for cat_id, cat_name, cat_color, txn_type, _stored, account_type, total_amount, cat_source, cat_source_key, paired in (
         one_sided
     ):
         group = _investment_move_group(
@@ -1369,7 +1417,7 @@ async def get_income_expenses_report(
             cat_name,
             category_source=cat_source,
             category_source_key=cat_source_key,
-            pays_debt=cat_id in debt_cat_ids,
+            pays_debt=cat_id in debt_cat_ids and not paired,
         )
         if group is None:
             continue
@@ -1615,17 +1663,15 @@ async def get_income_expenses_report(
     # Build period labels from the same points used by the trend
     period_labels = [_format_date_label(p, interval) for p in points]
 
-    # Top 6 + Other per group
+    # Fork: every category, largest first (upstream kept the top 11 and
+    # folded the rest into "Other"; owner 2026-10-14 wants them all).
     category_trend: list[CategoryTrendItem] = []
     for group in ("expenses", "income"):
         group_items = [
             (k, v) for (k, g), v in cat_trend_map.items() if g == group
         ]
         group_items.sort(key=lambda x: x[1]["total"], reverse=True)
-        top = group_items[:CATEGORY_TREND_TOP_N]
-        rest = group_items[CATEGORY_TREND_TOP_N:]
-
-        for cat_key, info in top:
+        for cat_key, info in group_items:
             series = [
                 ReportDataPoint(
                     date=pl,
@@ -1639,29 +1685,6 @@ async def get_income_expenses_report(
                 label=info["label"],
                 color=info["color"],
                 total=round(info["total"], 2),
-                group=group,
-                series=series,
-            ))
-
-        if rest:
-            other_total = sum(v["total"] for _, v in rest)
-            other_periods: dict[str, float] = {}
-            for _, v in rest:
-                for pl, amt in v["periods"].items():
-                    other_periods[pl] = other_periods.get(pl, 0.0) + amt
-            series = [
-                ReportDataPoint(
-                    date=pl,
-                    value=round(other_periods.get(pl, 0.0), 2),
-                    breakdowns={},
-                )
-                for pl in period_labels
-            ]
-            category_trend.append(CategoryTrendItem(
-                key="other",
-                label="Other",
-                color="#6B7280",
-                total=round(other_total, 2),
                 group=group,
                 series=series,
             ))
@@ -1873,6 +1896,10 @@ async def get_cash_flow_report(
 ) -> ReportResponse:
     """Cash flow chart with a short past window plus a forward projection.
 
+    Fork: ``past_months`` widens the past window (default
+    ``_PAST_HISTORY_MONTHS``); the Reports tab shows the selected period of
+    history and half of it ahead.
+
     Past window (from the 1st of the month ``_PAST_HISTORY_MONTHS`` months
     back, to today) shows actual booked transactions so the user has a visible
     "this is real" anchor next to the forecast. Forward window walks from
@@ -1890,12 +1917,16 @@ async def get_cash_flow_report(
     from app.services.dashboard_service import _balance_at, _get_recurring_projections
     from app.services.fx_rate_service import get_rate
 
-    acct_filter = [Transaction.account_id.in_(account_ids)] if account_ids is not None else []
+    # Invoices have no account; they are left out only under a Collection
+    # filter, so remember whether the caller narrowed the report.
+    narrowed = account_ids is not None
+    account_ids = await cash_flow_account_ids(session, workspace_id, account_ids)
+    acct_filter = [Transaction.account_id.in_(account_ids)]
     today = app_today()
     # Whole calendar months on both edges, so the first and last monthly bars
     # aren't partial.
     first_of_month = today.replace(day=1)
-    chart_start = _add_months(first_of_month, -_PAST_HISTORY_MONTHS)
+    chart_start = _add_months(first_of_month, -(past_months or _PAST_HISTORY_MONTHS))
     end_month = _add_months(first_of_month, months)
     end = end_month.replace(day=calendar.monthrange(end_month.year, end_month.month)[1])
 
@@ -2173,10 +2204,11 @@ async def get_cash_flow_report(
     #     payment that settles it never both appear. Skipped when the
     #     chart is narrowed to particular accounts: a claim has no account
     #     until somebody pays it.
-    # `is None`, not falsy: a collection holding only wallets narrows
-    # the report to an empty set of bank accounts, and an empty list
-    # means filtered to nothing rather than not filtered at all.
-    if account_ids is None:
+    # `narrowed` is whether the caller passed account_ids at all: a
+    # collection holding only wallets narrows the report to an empty set of
+    # bank accounts, and an empty list means filtered to nothing rather than
+    # not filtered at all.
+    if not narrowed:
         for claim in await invoice_forecast_service.claims_in_range(
             session, workspace_id, today + timedelta(days=1), end + timedelta(days=1)
         ):

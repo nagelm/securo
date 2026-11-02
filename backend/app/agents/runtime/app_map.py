@@ -94,13 +94,14 @@ PAGES: tuple[Page, ...] = (
 
 _BY_KEY = {p.key: p for p in PAGES}
 # The periods each report offers (reports.tsx: the range options of each tab).
-_HISTORY = ("this_month", "last_month", "6m", "ytd", "1y", "2y")
+_HISTORY = ("this_month", "last_month", "6m", "ytd", "1y", "2y", "5y", "10y")  # Fork: 5y, 10y
 REPORT_RANGES = {
     "net_worth": _HISTORY,
     "income_expenses": _HISTORY,
     "statement": _HISTORY,
-    "cash_flow": ("3m", "6m", "12m"),
-    "money_map": ("this_month", "last_month", "30d", "3m", "6m", "ytd", "1y"),
+    # Fork: the long ranges (carry 13).
+    "cash_flow": ("3m", "6m", "12m", "2y", "5y", "10y"),
+    "money_map": ("this_month", "last_month", "30d", "3m", "6m", "ytd", "1y", "2y", "5y", "10y"),
 }
 _DATE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$")
 _MONTH = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")

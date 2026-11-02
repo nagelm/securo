@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { screen } from '@testing-library/react'
 
 import { CashflowSankey } from '@/components/reports/CashflowSankey'
@@ -73,5 +73,43 @@ describe('CashflowSankey accessible table (#252)', () => {
     // on a 390px screen. The wrapper is what keeps it off the layout.
     expect(table).not.toHaveClass('sr-only')
     expect(table.parentElement).toHaveClass('sr-only')
+  })
+})
+
+// Fork: privacy mode off, and the chart measured, for the redraw test below.
+vi.mock('@/hooks/use-privacy-mode', () => ({
+  usePrivacyMode: () => ({ mask: (v: string) => v, privacyMode: false, MASK: '••••' }),
+}))
+
+class SizedObserver {
+  private cb: ResizeObserverCallback
+  constructor(cb: ResizeObserverCallback) {
+    this.cb = cb
+  }
+  observe() {
+    this.cb([{ contentRect: { width: 600 } } as ResizeObserverEntry], this as unknown as ResizeObserver)
+  }
+  unobserve() {}
+  disconnect() {}
+}
+
+const flows: ReportCompositionItem[] = [
+  { key: 'pay', label: 'Pay', value: 1000, color: '#10B981', group: 'income' },
+  { key: 'food', label: 'Food', value: 400, color: '#F43F5E', group: 'expenses' },
+]
+
+describe('CashflowSankey (fork)', () => {
+  const original = globalThis.ResizeObserver
+  beforeEach(() => { globalThis.ResizeObserver = SizedObserver as unknown as typeof ResizeObserver })
+  afterEach(() => { globalThis.ResizeObserver = original })
+
+  it('draws once data arrives after a first render with none', () => {
+    const { container, rerender } = renderWithProviders(
+      <CashflowSankey composition={[]} currency="USD" locale="en-US" />,
+    )
+    expect(container.querySelector('svg')).toBeNull()
+
+    rerender(<CashflowSankey composition={flows} currency="USD" locale="en-US" />)
+    expect(container.querySelector('svg')).not.toBeNull()
   })
 })
