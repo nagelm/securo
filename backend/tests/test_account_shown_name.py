@@ -142,6 +142,9 @@ RAW_NAME_ALLOWED = {
         "search finds an account by the bank's name as well as the person's",
     ("app/services/settlement_service.py", "Account.name,"):
         "a stable order to pick the receiver's first account, never shown",
+    # Fork (accounts-order carry).
+    ("app/services/account_order.py", "Account.name,"):
+        "breaks a tie between two accounts showing the same name, never shown",
 }
 APP = Path(__file__).resolve().parents[1] / "app"
 RAW_NAME = re.compile(r"\bAccount\.name\b")

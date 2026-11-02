@@ -1,5 +1,5 @@
 import { useState, useMemo, useId } from 'react'
-import { getAccountLabel, sortAccountsByDisplayName } from '@/lib/account-utils'
+import { getAccountLabel, sortAccountsByPosition } from '@/lib/account-utils'
 import { useTranslation } from 'react-i18next'
 import { localDateString } from '@/lib/date-utils'
 import { formatAmountInput, parseAmountInput } from '@/lib/format'
@@ -64,7 +64,7 @@ export function TransferDialog({
   // "1.000" would read as 1 under en-US and as 1000 once de-DE lands. The
   // amounts stay closed until then so a typed value never changes meaning.
   const localeSettled = useDisplayLocaleSettled()
-  const sortedAccounts = useMemo(() => sortAccountsByDisplayName(accounts), [accounts])
+  const sortedAccounts = useMemo(() => sortAccountsByPosition(accounts), [accounts])
   const firstAccountId = sortedAccounts[0]?.id ?? ''
   const [fromAccountId, setFromAccountId] = useState(defaultFromAccountId || firstAccountId)
   const [toAccountId, setToAccountId] = useState('')
