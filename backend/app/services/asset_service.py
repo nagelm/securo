@@ -5,7 +5,7 @@ import uuid
 from collections.abc import Collection, Iterable, Sequence
 from datetime import date, datetime, timezone, timedelta
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal, InvalidOperation
-from typing import Any, Optional, cast
+from typing import Any, Awaitable, Callable, Optional, cast
 
 from fastapi import HTTPException, status
 from sqlalchemy import and_, exists, or_, select, func, desc, update, update as sa_update
@@ -2560,7 +2560,7 @@ async def linked_holdings_values(
     holdings were counted themselves.
 
     ``convert_fn(amount, from, to, date)`` stands in for ``convert`` (e.g. a
-    request's ``PreloadedRates.convert``) and must return what it would.
+    request's ``DatedRateBook.convert``) and must return what it would.
     """
     if account.connection_id is None or not account.external_id or not dates:
         return None
