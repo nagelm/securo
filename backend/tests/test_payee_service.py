@@ -906,6 +906,48 @@ async def test_get_payee_summary(session: AsyncSession, test_user, test_workspac
 
 
 @pytest.mark.asyncio
+async def test_get_payee_summary_applies_its_dates_and_skips_ignored_rows(
+    session: AsyncSession, test_user, test_workspace, test_categories
+):
+    payee = await create_payee(session, test_workspace.id, test_user.id, PayeeCreate(name="Invented shop"))
+    account = await _make_account(session, test_user)
+    usual, other = test_categories[0], test_categories[1]
+
+    rows = [
+        # (amount, type, date, ignored, category)
+        (Decimal("10"), "debit", date(2026, 3, 1), False, usual),
+        (Decimal("4"), "credit", date(2026, 3, 20), False, usual),
+        (Decimal("20"), "debit", date(2026, 1, 1), False, other),
+        (Decimal("21"), "debit", date(2026, 1, 2), False, other),
+        (Decimal("40"), "debit", date(2026, 3, 2), True, other),
+        (Decimal("41"), "debit", date(2026, 3, 3), True, other),
+        (Decimal("80"), "debit", date(2026, 4, 1), False, other),
+    ]
+    for amount, typ, day, ignored, cat in rows:
+        session.add(Transaction(
+            id=uuid.uuid4(), user_id=test_user.id, account_id=account.id,
+            description="Invented row", amount=amount, date=day,
+            type=typ, source="manual", payee_id=payee.id, is_ignored=ignored,
+            category_id=cat.id, created_at=datetime.now(timezone.utc),
+        ))
+    await session.commit()
+
+    summary = await get_payee_summary(
+        session, payee.id, test_workspace.id, date(2026, 3, 1), date(2026, 3, 31)
+    )
+
+    assert summary["total_spent"] == Decimal("10")
+    assert summary["total_received"] == Decimal("4")
+    assert summary["transaction_count"] == 2
+    assert summary["last_transaction_date"] == date(2026, 3, 20)
+    assert summary["most_common_category"].name == usual.name
+
+    everything = await get_payee_summary(session, payee.id, test_workspace.id)
+    assert everything["total_spent"] == Decimal("131")
+    assert everything["transaction_count"] == 5
+
+
+@pytest.mark.asyncio
 async def test_get_payee_summary_not_found(session: AsyncSession, test_user, test_workspace):
     with pytest.raises(ValueError, match="Payee not found"):
         await get_payee_summary(session, uuid.uuid4(), test_workspace.id)

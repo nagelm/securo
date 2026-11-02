@@ -20,8 +20,13 @@ async def get_payees(
     q: Optional[str] = None,
     type: Optional[str] = None,
     is_favorite: Optional[bool] = None,
+    needs_icon: bool = False,
 ) -> list[Payee]:
-    """List all payees in a workspace with transaction counts."""
+    """List all payees in a workspace with transaction counts.
+
+    ``needs_icon`` keeps the payees nothing can be drawn for: no icon picked,
+    no provider logo and no website to take a favicon from.
+    """
     count_subq = (
         select(
             Transaction.payee_id,
@@ -48,6 +53,13 @@ async def get_payees(
 
     if is_favorite is not None:
         stmt = stmt.where(Payee.is_favorite == is_favorite)
+
+    if needs_icon:
+        stmt = stmt.where(
+            Payee.icon.is_(None),
+            Payee.logo_url.is_(None),
+            func.coalesce(func.trim(Payee.website), "") == "",
+        )
 
     stmt = stmt.order_by(Payee.name)
     result = await session.execute(stmt)
@@ -692,14 +704,16 @@ async def get_payee_summary(
     if not payee:
         raise ValueError("Payee not found")
 
-    base = select(Transaction).where(
+    # Ignored rows stay out, and the chosen dates bound every figure.
+    scope = [
         Transaction.payee_id == payee_id,
         Transaction.workspace_id == workspace_id,
-    )
+        Transaction.is_ignored == False,  # noqa: E712
+    ]
     if start_date:
-        base = base.where(Transaction.date >= start_date)
+        scope.append(Transaction.date >= start_date)
     if end_date:
-        base = base.where(Transaction.date <= end_date)
+        scope.append(Transaction.date <= end_date)
 
     # Totals
     totals = await session.execute(
@@ -719,21 +733,14 @@ async def get_payee_summary(
             func.count(Transaction.id).label("tx_count"),
             func.max(Transaction.date).label("last_date"),
         )
-        .where(
-            Transaction.payee_id == payee_id,
-            Transaction.workspace_id == workspace_id,
-        )
+        .where(*scope)
     )
     row = totals.one()
 
     # Most common category
     cat_result = await session.execute(
         select(Transaction.category_id, func.count(Transaction.id).label("cnt"))
-        .where(
-            Transaction.payee_id == payee_id,
-            Transaction.workspace_id == workspace_id,
-            Transaction.category_id.isnot(None),
-        )
+        .where(*scope, Transaction.category_id.isnot(None))
         .group_by(Transaction.category_id)
         .order_by(func.count(Transaction.id).desc())
         .limit(1)

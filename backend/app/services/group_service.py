@@ -10,6 +10,7 @@ from sqlalchemy.orm import selectinload
 from app.core.shared_scope import bound_workspace_id
 from app.models.group import Group, GroupMember
 from app.models.workspace import WorkspaceMember
+from app.services.payee_display import apply_payee_display
 from app.schemas.group import (
     GroupCreate,
     GroupMemberCreate,
@@ -444,7 +445,7 @@ async def list_transactions(
 
     for tx in txs:
         tx.attachment_count = 0
-        tx.payee_name = tx.payee_entity.name if tx.payee_entity else None
+        apply_payee_display(tx)
         # A linked member's row keeps its card ending in its own workspace.
         if tx.workspace_id != workspace_id:
             set_committed_value(tx, "card_masked_number", None)
