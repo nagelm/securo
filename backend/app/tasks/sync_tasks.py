@@ -30,6 +30,9 @@ PROVIDER_REFRESH_THRESHOLD = timedelta(hours=20)
 # safety net for an application or connector without auto-sync, whose items
 # would otherwise never update again (issue #2210).
 PLUGGY_WEBHOOK_REFRESH_THRESHOLD = timedelta(hours=24)
+def _provider_refresh_threshold() -> timedelta:
+    """How often a sync may ask the provider to re-read the bank."""
+    return timedelta(minutes=get_settings().provider_refresh_minutes)
 
 # Scheduled-sync backoff for connections whose last scheduled sync failed.
 # A failed sync does not advance last_sync_at, so without this the hourly
@@ -163,7 +166,7 @@ async def _record_sync_failure_safely(
 
 
 def _should_trigger_provider_refresh(
-    settings: dict | None, now: datetime, threshold: timedelta = PROVIDER_REFRESH_THRESHOLD
+    settings: dict | None, now: datetime, threshold: timedelta | None = None
 ) -> bool:
     value = (settings or {}).get("last_provider_refresh_at")
     if not isinstance(value, str):
@@ -174,7 +177,8 @@ def _should_trigger_provider_refresh(
         return True
     if last_refresh.tzinfo is None:
         return True
-    return now - last_refresh >= threshold
+    # Fork: the default interval is PROVIDER_REFRESH_MINUTES.
+    return now - last_refresh >= (threshold or _provider_refresh_threshold())
 
 
 def _make_session_maker():
@@ -251,7 +255,7 @@ async def _sync_stale(session_maker) -> dict:
             threshold = (
                 PLUGGY_WEBHOOK_REFRESH_THRESHOLD
                 if pluggy_pushes and provider == "pluggy"
-                else PROVIDER_REFRESH_THRESHOLD
+                else _provider_refresh_threshold()
             )
             refresh = _should_trigger_provider_refresh(settings, datetime.now(timezone.utc), threshold)
             try:
