@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useRef, useContext, type ReactNode } from 'react'
-import { getAccountLabel, getAccountName, hasFxEstimate, sortAccountsByAbsoluteBalance, sumAccountBalances } from '@/lib/account-utils'
+import { getAccountLabel, getAccountName, hasFxEstimate, sortAccountsByPosition, sumAccountBalances } from '@/lib/account-utils'
 import { goalRemainingAmount, isDebtCleared, isDebtPayoffGoal } from '@/lib/goal-debt'
 import { currentMonth, shiftMonth, monthLastDay, monthLabel, monthRange } from '@/lib/month-utils'
 import { useTranslation } from 'react-i18next'
@@ -712,7 +712,7 @@ export default function DashboardPage() {
   // so the headline total is an estimate; say so instead of hiding it (#1165).
   const availableBalanceHasFxFallback = hasFxEstimate(availableBalanceAccounts)
   const sortedAvailableBalanceAccounts = useMemo(
-    () => sortAccountsByAbsoluteBalance(availableBalanceAccounts, (a) => a.balance_primary ?? a.current_balance),
+    () => sortAccountsByPosition(availableBalanceAccounts),
     [availableBalanceAccounts],
   )
   // While accounts are loading or failed to load, treat their balance

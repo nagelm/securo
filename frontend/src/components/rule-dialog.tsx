@@ -3,7 +3,7 @@ import { Hint } from '@/components/ui/tooltip'
 import { iconDanger } from '@/lib/icon-action'
 import { useTranslation } from 'react-i18next'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
-import { getAccountName, sortAccountsByDisplayName } from '@/lib/account-utils'
+import { getAccountName, sortAccountsByPosition } from '@/lib/account-utils'
 import {
   assignedConditionPayeeIds,
   availableConditionPayees,
@@ -93,7 +93,7 @@ function ConditionRow({
   condition, accounts, payees, categories, categoryGroups, currentCategories, currentCategoryGroups, onChange, onRemove,
 }: {
   condition: RuleCondition
-  accounts: { id: string; name: string; display_name?: string | null }[]
+  accounts: { id: string; name: string; display_name?: string | null; position?: number | null }[]
   payees: Payee[]
   categories: Category[]
   categoryGroups: CategoryGroup[]
@@ -452,14 +452,14 @@ export function RuleDialog({
   categoryGroups: CategoryGroup[]
   currentCategories?: Category[]
   currentCategoryGroups?: CategoryGroup[]
-  accounts: { id: string; name: string; display_name?: string | null }[]
+  accounts: { id: string; name: string; display_name?: string | null; position?: number | null }[]
   payees: Payee[]
   onSave: (data: Partial<Rule>) => void
   loading: boolean
   initialData?: RuleDialogInitialData
 }) {
   const { t } = useTranslation()
-  const sortedAccounts = useMemo(() => sortAccountsByDisplayName(accounts), [accounts])
+  const sortedAccounts = useMemo(() => sortAccountsByPosition(accounts), [accounts])
 
   const defaultConditions: RuleConditionNode[] = initialData?.conditions ?? rule?.conditions ?? [newCondition()]
   const defaultActions: RuleAction[] = initialData?.actions ?? rule?.actions as RuleAction[] ?? [{ op: 'set_category', value: '' }]
