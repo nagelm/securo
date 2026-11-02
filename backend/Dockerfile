@@ -30,6 +30,24 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # The runtime image: the environment and the code, no compiler, no uv.
 FROM python:3.14-slim
 
+# Fork (carry/04-backup): pg_dump/pg_restore for the server-side database
+# backups (DB_BACKUP_DIR). The client comes from the PostgreSQL apt repository
+# at the server's major version (the shipped compose runs PostgreSQL 18):
+# pg_dump refuses a server newer than itself, and pg_restore cannot read
+# archives written by a newer pg_dump.
+ARG PG_CLIENT_MAJOR=18
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    && install -d /usr/share/postgresql-common/pgdg \
+    && curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+       https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+    && . /etc/os-release \
+    && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" \
+       > /etc/apt/sources.list.d/pgdg.list \
+    && apt-get update && apt-get install -y --no-install-recommends postgresql-client-${PG_CLIENT_MAJOR} \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY --from=builder /opt/venv /opt/venv
 # The project isn't installed as a package (there is no build backend);
 # PYTHONPATH makes `app`, `mcp_server` and `plugin_runner` importable from
