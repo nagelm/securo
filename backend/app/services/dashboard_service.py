@@ -321,6 +321,7 @@ async def _get_forecast_transactions(
             selectinload(Transaction.category),
             # `split_by_direction` tells a group split from a reimbursement.
             selectinload(Transaction.splits),
+            selectinload(Transaction.payee_entity),
         )
         .order_by(Transaction.date.asc(), Transaction.created_at.asc())
     )
@@ -3045,6 +3046,25 @@ async def get_balance_history(
         month = app_today().replace(day=1)
 
     month_start, month_end = _month_range(month)
+    # Netting is for the whole-workspace curve, which the fork narrows below
+    # without the user choosing accounts.
+    accounts_chosen = account_ids is not None
+    # Fork: without an explicit account choice the chart shows cash and cards.
+    # Investment accounts move with market returns and contributions that never
+    # appear as transactions, and loans are the other half of an asset (the
+    # house) that isn't an account, so either would skew the picture.
+    if account_ids is None:
+        account_ids = list(
+            (
+                await session.execute(
+                    select(Account.id).where(
+                        Account.workspace_id == workspace_id,
+                        Account.type.not_in(("investment", "loan")),
+                    )
+                )
+            ).scalars()
+        )
+
     accounting_mode = await get_credit_card_accounting_mode(session)
     date_col = _balance_history_date_expr(accounting_mode)
 
@@ -3080,7 +3100,7 @@ async def get_balance_history(
         else:
             balance_account_ids = [i for i in account_ids if i not in loan_ids]
 
-    netted = netting and account_ids is None
+    netted = netting and not accounts_chosen
 
     async def netting_effects(start: date, end: date, **kwargs) -> dict[date, float]:
         if not netted:
