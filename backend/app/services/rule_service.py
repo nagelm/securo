@@ -331,6 +331,7 @@ CURRENCY_TO_PACK = {
     "USD": "US",
     "EUR": "EU",
     "GBP": "GB",
+    "NZD": "NZ",
 }
 
 
