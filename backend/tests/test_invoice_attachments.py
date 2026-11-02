@@ -465,7 +465,9 @@ async def test_a_file_already_stored_with_a_claimed_type_is_served_by_its_extens
     resp = await client.get(
         f"/api/invoices/{invoice['id']}/attachments/{attachment['id']}", headers=biz_headers
     )
-    assert resp.headers["content-type"] == "application/pdf"
+    # Fork: a stored type that is not a safe inline one downloads as bytes.
+    assert resp.headers["content-type"] == "application/octet-stream"
+    assert resp.headers["content-disposition"].startswith("attachment;")
 
 
 @pytest.mark.asyncio
@@ -497,5 +499,7 @@ async def test_an_xml_document_is_filed_and_handed_over_as_a_download(client: As
         f"/api/invoices/{invoice['id']}/attachments/{attachment['id']}", headers=biz_headers
     )
     assert resp.headers["content-type"] == "application/octet-stream"
-    assert resp.headers["content-disposition"] == 'attachment; filename="nfe.xml"'
+    assert resp.headers["content-disposition"] == (  # Fork: the RFC 6266 UTF-8 name too
+        'attachment; filename="nfe.xml"; filename*=UTF-8\'\'nfe.xml'
+    )
     assert resp.headers["x-content-type-options"] == "nosniff"

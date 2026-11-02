@@ -21,7 +21,8 @@ TEMP_TOKEN_TTL = 300  # 5 minutes
 async def issue_session(user: User, session: AsyncSession) -> dict:
     """A bearer token for the user, or the 2FA challenge when they enabled it."""
     available_methods = []
-    if user.is_2fa_enabled and user.totp_secret:
+    # Fork: an undecryptable (encrypted) secret reads as None; still ask for the code.
+    if user.is_2fa_enabled:
         available_methods.append("totp")
         # A passkey doubles as a second factor only when the user explicitly
         # enabled 2FA. On its own it is a passwordless login alternative:

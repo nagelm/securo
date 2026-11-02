@@ -1,4 +1,5 @@
 import logging
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -6,7 +7,7 @@ from typing import Any, Optional, cast
 
 import jwt
 from sqlalchemy import case, func, select
-from fastapi import Depends, Request
+from fastapi import Depends, HTTPException, Request
 from fastapi_users import BaseUserManager, FastAPIUsers, UUIDIDMixin, exceptions, schemas
 from fastapi_users.authentication import (
     AuthenticationBackend,
@@ -606,3 +607,55 @@ async def current_active_user(
                 request.state.access_token = token
                 return owner
     raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized")
+
+
+# Changing how an account signs in asks for a login this recent, so a token left
+# in a browser can read the household's data but can't take over the account.
+# Works the same for password, passkey and SSO logins. Tokens carry no issue
+# time, but they all last the same, so it follows from their expiry.
+RECENT_LOGIN_SECONDS = 15 * 60
+
+
+def _login_age_seconds(request: Request) -> float | None:
+    """Seconds since this request's token was issued; None without a readable token."""
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not token:
+        return None
+    try:
+        payload = decode_jwt(
+            token, settings.secret_key.get_secret_value(), ["fastapi-users:auth"]
+        )
+        issued_at = payload["exp"] - settings.access_token_expire_minutes * 60
+    except Exception:
+        return None
+    return time.time() - issued_at
+
+
+def _reject_stale_login() -> None:
+    raise HTTPException(status_code=403, detail="REAUTH_REQUIRED")
+
+
+async def require_recent_login(
+    request: Request, user: User = Depends(current_active_user)
+) -> None:
+    age = _login_age_seconds(request)
+    if age is None or age > RECENT_LOGIN_SECONDS:
+        _reject_stale_login()
+
+
+async def require_recent_login_for_credentials(request: Request) -> None:
+    """For the users router: guards PATCHes that set a password or an email only.
+
+    A missing or bad token is left for the route's own 401.
+    """
+    if request.method != "PATCH":
+        return
+    try:
+        body = await request.json()
+    except ValueError:
+        return
+    if not isinstance(body, dict) or not {"password", "email"} & body.keys():
+        return
+    age = _login_age_seconds(request)
+    if age is not None and age > RECENT_LOGIN_SECONDS:
+        _reject_stale_login()

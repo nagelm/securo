@@ -239,7 +239,9 @@ async def test_download_attachment(
         )
     assert response.status_code == 200
     assert response.headers["content-type"] == "image/png"
-    assert response.headers["content-disposition"] == 'inline; filename="photo.png"'
+    assert response.headers["content-disposition"] == (  # Fork: the RFC 6266 UTF-8 name too
+        'inline; filename="photo.png"; filename*=UTF-8\'\'photo.png'
+    )
     assert response.headers["x-content-type-options"] == "nosniff"
     assert response.content == b"fake-file-content"
 
@@ -500,13 +502,16 @@ async def test_download_serves_the_extension_type_not_the_claimed_one(
             headers=auth_headers,
             files={"file": ("receipt.pdf", b"<script>1</script>", "text/html")},
         )
-        assert upload_resp.json()["content_type"] == "application/pdf"
+        # Fork: the stored type comes from the bytes, and HTML is no PDF.
+        assert upload_resp.json()["content_type"] == "application/octet-stream"
 
         response = await client.get(
             f"/api/transactions/{txn.id}/attachments/{upload_resp.json()['id']}",
             headers=auth_headers,
         )
-    assert response.headers["content-type"] == "application/pdf"
+    assert response.headers["content-type"] == "application/octet-stream"
+    assert response.headers["content-disposition"].startswith("attachment;")
+    assert response.headers["x-content-type-options"] == "nosniff"
 
 
 XML_WITH_SCRIPT = (
@@ -535,7 +540,9 @@ async def test_an_xml_file_is_attached_and_handed_over_as_a_download(
         )
     assert response.status_code == 200
     assert response.headers["content-type"] == "application/octet-stream"
-    assert response.headers["content-disposition"] == 'attachment; filename="NFe-3525.xml"'
+    assert response.headers["content-disposition"] == (  # Fork: the RFC 6266 UTF-8 name too
+        'attachment; filename="NFe-3525.xml"; filename*=UTF-8\'\'NFe-3525.xml'
+    )
     assert response.headers["x-content-type-options"] == "nosniff"
     assert response.content == XML_WITH_SCRIPT
 
@@ -563,6 +570,8 @@ async def test_a_csv_file_is_attached_and_handed_over_as_a_download(
         )
     assert response.status_code == 200
     assert response.headers["content-type"] == "application/octet-stream"
-    assert response.headers["content-disposition"] == 'attachment; filename="statement.csv"'
+    assert response.headers["content-disposition"] == (  # Fork: the RFC 6266 UTF-8 name too
+        'attachment; filename="statement.csv"; filename*=UTF-8\'\'statement.csv'
+    )
     assert response.headers["x-content-type-options"] == "nosniff"
     assert response.content == CSV_DATA
