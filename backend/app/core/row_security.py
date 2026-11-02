@@ -51,6 +51,9 @@ VIA_PARENT: dict[str, tuple[str, str]] = {
     "collection_asset_groups": ("collection_id", "collections"),
     "institutions": ("connection_id", "bank_connections"),
     "plugin_connection_routines": ("connection_id", "plugin_connections"),
+    # Fork: budget groups (carry/15-budgets) scope their caps and members.
+    "budget_group_caps": ("group_id", "budget_groups"),
+    "budget_group_categories": ("group_id", "budget_groups"),
 }
 
 #: Rows a job is given by id alone. `row_workspace` answers which workspace one
