@@ -2,9 +2,13 @@ import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Plus, Trash2, X } from 'lucide-react'
+import { ChevronDown, Plus, Trash2, X } from 'lucide-react'
 
-import { fiscal as fiscalApi, payees as payeesApi, type PayeeWritePayload } from '@/lib/api'
+import { fiscal as fiscalApi, payees as payeesApi, settings as settingsApi, type PayeeWritePayload } from '@/lib/api'
+import { DEFAULT_LOGO_SIZE, faviconUrlFor, normalizeLogoUrl } from '@/lib/payee-logo'
+import { cn } from '@/lib/utils'
+import { IconPicker } from '@/components/icon-picker'
+import { PayeeIcon } from '@/components/payee-icon'
 import { applyMask, formatTaxId } from '@/lib/tax-id'
 import { payeeErrorMessage } from '@/lib/payee-error-message'
 import { TaxIdKindPicker } from '@/components/tax-id-kind-picker'
@@ -37,6 +41,8 @@ export type PayeeFormDialogProps = {
    * a form opened mid-transaction must not remove a payee.
    */
   onDelete?: (payee: Payee) => void
+  /** Fork: open with the logo field focused (the payees page's "Add a logo"). */
+  focusLogo?: boolean
 }
 
 /**
@@ -52,6 +58,7 @@ export function PayeeFormDialog({
   initialName = '',
   onSaved,
   onDelete,
+  focusLogo = false,
 }: PayeeFormDialogProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
@@ -65,6 +72,15 @@ export function PayeeFormDialog({
   const [formPhone, setFormPhone] = useState('')
   const [formAddress, setFormAddress] = useState('')
   const [formWebsite, setFormWebsite] = useState('')
+  // Empty means no picked icon, so the payee shows its logo when it has one.
+  const [formIcon, setFormIcon] = useState('')
+  // The logo URL as typed: an image link, or a website to use the favicon
+  // of. Setting one drops the picked icon, so the logo is what shows.
+  const [formLogoUrl, setFormLogoUrl] = useState('')
+  // The preview URL that failed to load, so the form can say so.
+  const [failedLogoUrl, setFailedLogoUrl] = useState<string | null>(null)
+  const [showIconPicker, setShowIconPicker] = useState(false)
+  const logoInputRef = useRef<HTMLInputElement>(null)
   // Documents this payee has, as ordered rows. A list rather than a slot per
   // possible kind: most cadastros need one document, and a column of empty
   // boxes labelled with documents the user has never heard of reads as a
@@ -84,6 +100,27 @@ export function PayeeFormDialog({
     enabled: open,
   })
   const allKinds = taxIdMeta?.kinds ?? []
+
+  // The favicon size the server builds logo URLs with, so the preview shows
+  // exactly what will be stored.
+  const { data: logoSettings } = useQuery({
+    queryKey: ['settings', 'logos'],
+    queryFn: settingsApi.logos,
+    staleTime: Infinity,
+    enabled: open,
+  })
+  const logoSize = logoSettings?.logo_size ?? DEFAULT_LOGO_SIZE
+  const logoInput = normalizeLogoUrl(formLogoUrl, logoSize)
+  const typedLogoUrl = logoInput.status === 'ok' ? logoInput.url : null
+  const websiteFavicon = faviconUrlFor(formWebsite, logoSize)
+  // What the payee will show once saved: a picked icon, else the logo URL,
+  // else the website's favicon (PayeeIcon applies the icon-first rule).
+  const previewLogoUrl = typedLogoUrl ?? websiteFavicon
+  const logoLoadFailed = !formIcon && previewLogoUrl !== null && failedLogoUrl === previewLogoUrl
+  // Only a change is sent (and checked), so saving a payee never re-submits
+  // a provider's logo the user did not touch.
+  const logoChanged = formLogoUrl.trim() !== (payee?.logo_url ?? '').trim()
+  const logoInvalid = logoChanged && logoInput.status === 'invalid'
   const kindOption = (kind: string) => allKinds.find((k) => k.kind === kind)
   // What this jurisdiction asks for, in pack order. Drives which document a
   // new row starts on; the picker itself groups every country.
@@ -127,6 +164,10 @@ export function PayeeFormDialog({
       setFormPhone(payee?.phone ?? '')
       setFormAddress(payee?.address ?? '')
       setFormWebsite(payee?.website ?? '')
+      setFormIcon(payee?.icon ?? '')
+      setFormLogoUrl(payee?.logo_url ?? '')
+      setFailedLogoUrl(null)
+      setShowIconPicker(!!payee?.icon)
       // Every stored document becomes a row, including kinds this
       // jurisdiction does not ask for: a German VAT number on a Brazilian
       // workspace is a normal state, and hiding it would be worse than
@@ -180,6 +221,8 @@ export function PayeeFormDialog({
       phone: formPhone.trim() || null,
       address: formAddress.trim() || null,
       website: formWebsite.trim() || null,
+      icon: formIcon || null,
+      ...(logoChanged ? { logo_url: typedLogoUrl } : {}),
       // An emptied field means "drop this document", so blanks are sent and
       // the server treats them as removals.
       tax_ids: taxIdRows
@@ -187,6 +230,7 @@ export function PayeeFormDialog({
         .map((row) => ({ kind: row.kind, value: row.value })),
     }
     savedSession.current = seeded.session
+    if (logoInvalid) return
     if (payee) {
       updateMutation.mutate({ id: payee.id, ...payload })
     } else {
@@ -200,7 +244,14 @@ export function PayeeFormDialog({
           jurisdiction's worth of document fields this form is taller than a
           laptop viewport, and a Save button below the fold is a Save button
           nobody can reach. Mirrors transaction-dialog. */}
-      <DialogContent className="sm:max-w-md flex flex-col max-h-[calc(100dvh-2rem)]">
+      <DialogContent
+        className="sm:max-w-md flex flex-col max-h-[calc(100dvh-2rem)]"
+        onOpenAutoFocus={(e) => {
+          if (!focusLogo) return
+          e.preventDefault()
+          logoInputRef.current?.focus()
+        }}
+      >
         <DialogHeader>
           <DialogTitle>{payee ? t('payees.edit') : t('payees.add')}</DialogTitle>
         </DialogHeader>
@@ -279,6 +330,98 @@ export function PayeeFormDialog({
               onChange={(e) => setFormWebsite(e.target.value)}
               placeholder="acme.com"
             />
+          </div>
+          {/* The logo: a link the user pastes wins over the website's
+              favicon. A picked icon still wins over both, so typing a
+              link drops it; the icon list stays behind a toggle for the
+              payees no logo exists for. */}
+          <div className="space-y-2">
+            <Label htmlFor="payee-logo-url">{t('payees.logo')}</Label>
+            <div className="flex items-center gap-3">
+              <PayeeIcon
+                icon={formIcon}
+                logoUrl={previewLogoUrl}
+                size="lg"
+                onLogoError={setFailedLogoUrl}
+              />
+              <p
+                className={cn('flex-1 text-xs', logoLoadFailed ? 'text-destructive' : 'text-muted-foreground')}
+                role="status"
+              >
+                {formIcon
+                  ? t('payees.iconPicked')
+                  : logoLoadFailed
+                    ? t('payees.logoLoadError')
+                    : typedLogoUrl
+                      ? t('payees.logoShowing')
+                      : websiteFavicon
+                        ? t('payees.logoFromWebsite')
+                        : t('payees.logoNone')}
+              </p>
+              {formIcon && (
+                <Button type="button" variant="ghost" size="sm" onClick={() => setFormIcon('')}>
+                  {previewLogoUrl ? t('payees.clearIcon') : t('payees.removeIcon')}
+                </Button>
+              )}
+            </div>
+            <div className="flex gap-2">
+              <Input
+                id="payee-logo-url"
+                ref={logoInputRef}
+                value={formLogoUrl}
+                onChange={(e) => {
+                  setFormLogoUrl(e.target.value)
+                  if (e.target.value.trim()) setFormIcon('')
+                }}
+                placeholder="https://acme.com/logo.png"
+                aria-invalid={logoInvalid}
+                aria-describedby="payee-logo-url-help"
+              />
+              {formLogoUrl && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    setFormLogoUrl('')
+                    logoInputRef.current?.focus()
+                  }}
+                >
+                  {t('payees.logoClear')}
+                </Button>
+              )}
+            </div>
+            <p
+              id="payee-logo-url-help"
+              className={cn('text-[11px]', logoInvalid ? 'text-destructive' : 'text-muted-foreground')}
+            >
+              {logoInvalid ? t('payees.logoUrlInvalid') : t('payees.logoUrlHelp')}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={!websiteFavicon || typedLogoUrl === websiteFavicon}
+                onClick={() => {
+                  if (!websiteFavicon) return
+                  setFormLogoUrl(websiteFavicon)
+                  setFormIcon('')
+                }}
+              >
+                {t('payees.logoUseWebsite')}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                aria-expanded={showIconPicker}
+                onClick={() => setShowIconPicker((open) => !open)}
+              >
+                {t('payees.pickIcon')}
+                <ChevronDown size={14} className={cn('ml-1 transition-transform', showIconPicker && 'rotate-180')} />
+              </Button>
+            </div>
+            {showIconPicker && <IconPicker value={formIcon} color="#6B7280" onChange={setFormIcon} />}
           </div>
 
           {/* Fiscal documents. Which ones appear comes from the workspace's
@@ -374,7 +517,7 @@ export function PayeeFormDialog({
             </Button>
             <Button
               onClick={handleSave}
-              disabled={!formName.trim() || createMutation.isPending || updateMutation.isPending}
+              disabled={!formName.trim() || logoInvalid || createMutation.isPending || updateMutation.isPending}
             >
               {t('common.save')}
             </Button>
