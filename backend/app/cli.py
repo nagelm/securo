@@ -134,6 +134,18 @@ async def apply_row_security(role: str) -> None:
         for statement in setup_statements(tables, role, schema, quote):
             await conn.exec_driver_sql(statement)
     print(f"{len(covered_tables(tables))} tables covered for role '{role}'.")
+def db_backup(label: str) -> None:
+    """Take a named database backup in DB_BACKUP_DIR and apply the retention."""
+    from app.services.db_backup_service import BackupError, take_backup
+
+    try:
+        result = take_backup(label)
+    except BackupError as exc:
+        print(f"Error: {exc}")
+        sys.exit(1)
+    print(f"Backup written: {result.path}")
+    for name in result.removed:
+        print(f"Removed by retention: {name}")
 
 
 def main() -> None:
@@ -156,6 +168,11 @@ def main() -> None:
         asyncio.run(restamp_primary_amounts(sys.argv[2] if len(sys.argv) > 2 else None))
     elif command == "apply-row-security" and len(sys.argv) == 3:
         asyncio.run(apply_row_security(sys.argv[2]))
+    elif command == "db-backup":
+        if len(sys.argv) != 3:
+            print("Usage: python -m app.cli db-backup <label>")
+            sys.exit(1)
+        db_backup(sys.argv[2])
     else:
         print(f"Unknown command: {command}")
         print(
