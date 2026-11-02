@@ -391,6 +391,12 @@ EXCLUDED_WORKSPACE_TABLES: dict[str, str] = {
     "notification_deliveries": "messages already sent, or about to be, about this instance's state",
     "recurring_detection_states": "when the recurring detection last ran; the next run starts it again",
     "recurring_dismissals": "detected recurring patterns a person deleted; at worst one is detected again and deleted once more",
+    # Fork: the Forecast page's plans and the budget groups are not in the
+    # backup format yet; a restored workspace starts without them.
+    "budget_groups": "fork budget groups, not in the backup format yet",
+    "forecast_budget_choices": "fork forecast settings, not in the backup format yet",
+    "forecast_items": "fork forecast plan items, not in the backup format yet",
+    "forecast_scenarios": "fork forecast scenarios, not in the backup format yet",
 }
 
 

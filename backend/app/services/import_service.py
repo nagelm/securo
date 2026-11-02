@@ -38,6 +38,7 @@ from app.schemas.transaction_category_line import (
 )
 from app.services import (
     category_line_service,
+    forecast_service,
     reconciliation_service,
     recurring_detection_service,
     recurring_match_service,
@@ -2853,6 +2854,8 @@ async def import_transactions(
     # row is written: settling an invoice creates an allocation pointing
     # at a transaction, which has to exist first.
     await reconciliation_service.match_incoming(session, workspace_id, landed)
+    # Fork: and the Forecast page's expected payments.
+    await forecast_service.match_expected_payments(session, workspace_id, landed)
 
     # Two files that carry the two legs of one transfer land as a pair, just
     # as rows from a connection do (#1802). Every row this import created is

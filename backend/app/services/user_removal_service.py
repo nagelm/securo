@@ -61,12 +61,15 @@ AUTHORED_TABLES = (
     "asset_groups",
     "assets",
     "bank_connections",
+    "budget_groups",  # Fork: carry/15-budgets
     "budgets",
     "categories",
     "category_groups",
     "collections",
     "credit_card_bills",
     "document_extractions",
+    "forecast_items",  # Fork: carry/16-forecast
+    "forecast_scenarios",  # Fork: carry/16-forecast
     "goals",
     "groups",
     "import_logs",
