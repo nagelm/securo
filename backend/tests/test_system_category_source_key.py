@@ -1422,7 +1422,9 @@ async def test_pre_upgrade_renamed_default_migration_158_and_rule_pack_install(
     # Run migration 158 backfill on the pre-upgrade workspace.
     cats_updated, groups_updated = await session.run_sync(migration.backfill_system_source_keys)
     await session.commit()
-    assert cats_updated == len(DEFAULT_CATEGORIES) - 1
+    # Fork: loan_repayments and insurance are fork defaults that 158's frozen
+    # snapshot of upstream names cannot know; f024 keys them from default_key.
+    assert cats_updated == len(DEFAULT_CATEGORIES) - 1 - 2
     assert groups_updated == len(DEFAULT_GROUPS)
 
     session.expire_all()

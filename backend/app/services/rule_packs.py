@@ -32,7 +32,7 @@ PACKS_DIR = Path(__file__).resolve().parent.parent / "data" / "rule_packs"
 
 #: The built-in packs, in the order they are listed. Each one is
 #: `PACKS_DIR/<name>.json` with the manifest id `securo/rules-<name>`.
-PACK_FILES = ("br", "us", "eu", "gb")
+PACK_FILES = ("br", "us", "eu", "gb", "nz")
 
 #: Rules a pack gained after its 1.1.0 release, with the version that added
 #: each. A refresh creates one in a workspace that installed the pack before
