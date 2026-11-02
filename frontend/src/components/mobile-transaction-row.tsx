@@ -3,6 +3,9 @@ import { getAccountName } from '@/lib/account-utils'
 import { AccountIcon } from '@/components/account-icon'
 import { CategorySplitBadge, TransactionCategoryIcon } from '@/components/category-lines-display'
 import { isSplitByCategory } from '@/lib/category-lines'
+import { TransferAccountsPill, type TransferPillAccount } from '@/components/transfer-accounts-pill'
+import { TransferPairAmounts } from '@/components/transfer-pair-amounts'
+import { PayeeIcon } from '@/components/payee-icon'
 import type { Transaction, Account } from '@/types'
 import { AlertTriangle, ArrowLeftRight, CalendarClock, ChartNoAxesColumn, CircleDashed, Clock, Coins, EyeClosed, Paperclip, Repeat } from 'lucide-react'
 import { usePrivacyMode } from '@/hooks/use-privacy-mode'
@@ -37,6 +40,13 @@ interface MobileTransactionRowProps {
   onMakeRecurring?: (tx: Transaction) => void
   /** Show the payee instead of the account name in an account-scoped view. */
   showPayee?: boolean
+  /** Both accounts of a linked transfer; drawn in place of the description. */
+  transferAccounts?: { from: TransferPillAccount; to: TransferPillAccount } | null
+  /**
+   * The credit leg when this row draws a whole transfer (`tx` is then the
+   * debit leg): the amount slot shows both legs and the checkbox selects both.
+   */
+  transferPairIn?: Transaction | null
   /** Localize synthetic opening-balance descriptions only in account detail. */
   localizeOpeningBalance?: boolean
   /**
@@ -62,6 +72,8 @@ export function MobileTransactionRow({
   onClick,
   onMakeRecurring,
   showPayee = false,
+  transferAccounts = null,
+  transferPairIn = null,
   localizeOpeningBalance = false,
   showUnread = false,
 }: MobileTransactionRowProps) {
@@ -93,7 +105,8 @@ export function MobileTransactionRow({
   const showUnreadDot = showUnread && tx.is_read === false && !tx.is_shared
   const showSplitBadge = isSplitByCategory(tx)
   const showReimbursementBadge = isFullyAllocatedReimbursement(tx)
-  const showTransferIcon = isTransferTransaction(tx)
+  // Fork: the from-to pill already says it is a transfer.
+  const showTransferIcon = isTransferTransaction(tx) && !transferAccounts
   const showExcludedIcon = tx.exclude_from_pnl && !tx.is_ignored
   const showUnpaidIcon = tx.is_paid === false
   const showRecurringBadge = tx.recurring_transaction_id != null && !virtual
@@ -138,7 +151,7 @@ export function MobileTransactionRow({
         <label className="-ms-1.5 grid size-8 shrink-0 cursor-pointer place-items-center" onClick={(event) => event.stopPropagation()}>
           <input
             type="checkbox"
-            aria-label={description}
+            aria-label={transferPairIn ? t('transactions.selectTransferPair') : description}
             checked={selected}
             onChange={() => {}}
             onClick={(event) => onSelect(tx.id, event.shiftKey)}
@@ -164,7 +177,13 @@ export function MobileTransactionRow({
 
       {/* Content */}
       <div className="min-w-0 flex-1">
-        {canOpen ? (
+        {transferAccounts ? (
+          <TransferAccountsPill
+            from={transferAccounts.from}
+            to={transferAccounts.to}
+            description={description}
+          />
+        ) : canOpen ? (
           <button ref={descriptionButton} type="button" className={descriptionClassName}>
             {description}
           </button>
@@ -246,8 +265,11 @@ export function MobileTransactionRow({
           </div>
         )}
 
-        {/* Account row or payee row */}
-        {showPayee ? (
+        {/* Account row or payee row. A transfer pill already names both
+            accounts, so its row shows the bank's own description instead. */}
+        {transferAccounts ? (
+          <p className="text-xs text-muted-foreground mt-0.5 truncate">{tx.description}</p>
+        ) : showPayee ? (
           (tx.payee_name || tx.payee) && (tx.payee_name || tx.payee) !== tx.description ? (
             <p className="text-xs text-muted-foreground mt-0.5 truncate">
               {tx.payee_name || tx.payee}
@@ -273,28 +295,41 @@ export function MobileTransactionRow({
         )}
         <ReportingDateBadge tx={tx} locale={dateLocale ?? locale} />
         <div className="mt-0.5 flex flex-wrap items-center justify-end gap-x-1">
-          <div className="min-w-0 text-end">
-            <span className={`break-words text-sm font-bold tabular-nums ${amountColor}`}>
-              {mask(
-                ltrAmount(`${tx.is_ignored ? ' ' : tx.type === 'credit' ? '+' : '\u2212'}${formatCurrency(
-                  Math.abs(displayAmount),
-                  tx.currency,
-                  locale,
-                )}`),
-              )}
-            </span>
-            <ReimbursementAmountNote tx={tx} locale={locale} mask={mask} />
-            {tx.amount_primary != null && tx.currency !== userCurrency && (
-              <div className="mt-0.5 flex items-center justify-end gap-0.5">
-                {tx.fx_fallback && (
-                  <AlertTriangle size={10} className="shrink-0 text-amber-500" />
+          {/* Amount: a whole transfer shows both legs, out over in. */}
+          {transferPairIn ? (
+            <TransferPairAmounts
+              out={tx}
+              in={transferPairIn}
+              fromName={transferAccounts ? getAccountName(transferAccounts.from) : undefined}
+              toName={transferAccounts ? getAccountName(transferAccounts.to) : undefined}
+              locale={locale}
+              dateLocale={dateLocale ?? locale}
+              className="min-w-0 text-sm"
+            />
+          ) : (
+            <div className="min-w-0 text-end">
+              <span className={`break-words text-sm font-bold tabular-nums ${amountColor}`}>
+                {mask(
+                  ltrAmount(`${tx.is_ignored ? ' ' : tx.type === 'credit' ? '+' : '\u2212'}${formatCurrency(
+                    Math.abs(displayAmount),
+                    tx.currency,
+                    locale,
+                  )}`),
                 )}
-                <span className="text-[10px] text-muted-foreground tabular-nums">
-                  {mask(formatCurrency(Math.abs(tx.amount_primary), userCurrency, locale))}
-                </span>
-              </div>
-            )}
-          </div>
+              </span>
+              <ReimbursementAmountNote tx={tx} locale={locale} mask={mask} />
+              {tx.amount_primary != null && tx.currency !== userCurrency && (
+                <div className="mt-0.5 flex items-center justify-end gap-0.5">
+                  {tx.fx_fallback && (
+                    <AlertTriangle size={10} className="shrink-0 text-amber-500" />
+                  )}
+                  <span className="text-[10px] text-muted-foreground tabular-nums">
+                    {mask(formatCurrency(Math.abs(tx.amount_primary), userCurrency, locale))}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
           {onMakeRecurring && (
             <button
               type="button"

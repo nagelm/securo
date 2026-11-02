@@ -305,16 +305,19 @@ async def test_unlinked_legs_count_in_pnl_until_given_a_transfer_category(
     await session.refresh(debit)
     await session.refresh(credit)
 
-    # Nothing but the link changes: same categories, same amounts.
-    assert debit.category_id is None
+    # Nothing but the link changes: same categories, same amounts. Fork: the
+    # pairing filed the uncategorised leg under the transfer category too
+    # (carry/10-transfers), so both legs stay out after the unlink.
+    assert debit.category_id == transfers.id
     assert credit.category_id == transfers.id
     assert debit.amount == credit.amount == Decimal("1374.96")
-    assert (await pnl_ids()) == {debit.id}
+    assert (await pnl_ids()) == set()
 
-    debit.category_id = transfers.id
+    # A leg with no category counts once the link is gone.
+    debit.category_id = None
     await session.commit()
 
-    assert (await pnl_ids()) == set()
+    assert (await pnl_ids()) == {debit.id}
 
 
 @pytest.mark.asyncio
@@ -529,9 +532,12 @@ async def test_a_chain_near_a_pair_made_in_pass_one_stays_a_question(session, te
     e_out = await _add_txn(session, test_user.id, e.id, 801.56, "debit", earlier)
     f_in = await _add_txn(session, test_user.id, f.id, 801.56, "credit", earlier)
 
-    assert await detect_transfer_pairs(session, test_workspace.id) == 1
+    # Fork: rows whose rival just paired are looked at again in the same run
+    # (carry 10), so with E to F settled the chain pairs as it does alone.
+    # Upstream leaves the chain a question here.
+    assert await detect_transfer_pairs(session, test_workspace.id) == 3
     await session.commit()
 
     assert await _pair_of(session, e_out) == await _pair_of(session, f_in) is not None
-    for row in rows.values():
-        assert await _pair_of(session, row) is None
+    assert await _pair_of(session, rows["a_out"]) == await _pair_of(session, rows["b_in"]) is not None
+    assert await _pair_of(session, rows["b_out"]) == await _pair_of(session, rows["c_in"]) is not None
