@@ -3,6 +3,7 @@ import logging
 import uuid
 from datetime import date
 from typing import Optional
+from decimal import Decimal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import Response
@@ -74,6 +75,7 @@ from app.services import (
     portfolio_invested_service,
     portfolio_performance_service,
 )
+from app.services.fx_rate_service import convert
 
 logger = logging.getLogger(__name__)
 
@@ -444,6 +446,7 @@ async def refresh_asset_price(
     primary_currency = ctx.user.primary_currency
     if refreshed.currency != primary_currency:
         await asset_service.stamp_primary_values(session, refreshed, primary_currency)
+    await _stamp_equity_primary(session, refreshed, primary_currency)
     return refreshed
 
 
@@ -474,6 +477,23 @@ async def refresh_all_asset_prices(
             },
         )
     return AssetPriceRefreshResult(**summary)
+async def _stamp_equity_primary(
+    session: AsyncSession, asset: AssetRead, primary_currency: str
+) -> None:
+    """Primary-currency copies of linked_debt and equity, stamped like
+    current_value_primary: only when the asset is in another currency."""
+    if asset.currency == primary_currency:
+        return
+    if asset.linked_debt is not None:
+        debt, _ = await convert(
+            session, Decimal(str(asset.linked_debt)), asset.currency, primary_currency,
+        )
+        asset.linked_debt_primary = float(debt)
+    if asset.equity is not None:
+        equity, _ = await convert(
+            session, Decimal(str(asset.equity)), asset.currency, primary_currency,
+        )
+        asset.equity_primary = float(equity)
 
 
 @router.put("/order", status_code=status.HTTP_204_NO_CONTENT)
@@ -511,6 +531,7 @@ async def list_assets(
             await asset_service.stamp_primary_values(
                 session, asset, primary_currency, rates
             )
+        await _stamp_equity_primary(session, asset, primary_currency)
     return assets
 
 

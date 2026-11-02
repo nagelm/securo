@@ -40,6 +40,9 @@ WHOLE_ROW: dict[tuple[str, str], str] = {
         "group-split shares; a group-split row cannot be split by category",
     ("app/services/transaction_service.py", "_shared_lines_share"):
         "shared split rows whose lines row security hides; Postgres gives their parts' amounts",
+    # Fork: a loan's monthly principal and interest, judged row by row.
+    ("app/services/loan_summary.py", "get_loan_summary"):
+        "loan account rows: each row is principal or interest as a whole",
 }
 
 
