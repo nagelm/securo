@@ -1,14 +1,15 @@
 import uuid
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Optional
+from typing import Iterable, Optional
 
-from sqlalchemy import select, func, and_, case
+from sqlalchemy import select, func, case
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.app_clock import app_today
 from app.models.budget import Budget
+from app.models.budget_group import BudgetGroup, BudgetGroupCap, BudgetGroupCategory
 from app.models.category import Category
 from app.models.category_group import CategoryGroup
 from app.models.transaction import Transaction
@@ -17,6 +18,9 @@ from app.schemas.budget import (
     MAX_BUDGET_AMOUNT,
     BudgetBatchCreate,
     BudgetCreate,
+    BudgetGroupCreate,
+    BudgetGroupUpdate,
+    BudgetGroupVsActual,
     BudgetRead,
     BudgetSuggestion,
     BudgetSuggestionResponse,
@@ -99,62 +103,49 @@ async def budget_reads(
     return reads
 
 
-async def _build_budget_map(
-    session: AsyncSession, workspace_id: uuid.UUID, month_start: date
-) -> dict[str, tuple[Decimal, bool, Optional[str]]]:
-    """Build a map of category_id -> (amount, is_recurring, currency) for the given month.
+def resolve_budgets(budgets: Iterable[Budget], month_start: date) -> dict[str, Budget]:
+    """The budget that applies to each category (by id string) in a month.
 
     Resolution order:
     1. Month-specific override (is_recurring=false, month=M) takes priority
     2. Most recent recurring default (is_recurring=true, month<=M) as fallback
+
+    Fork: a recurring default whose ``end_month`` is before M no longer
+    applies, and the most recent default still running takes its place:
+    a temporary budget laid over an open-ended one hands back to it after
+    its end month (owner 2026-10-17). An edit from a later month ends the
+    record it copies (``update_budget``), so that one does not come back.
     """
-    budget_map: dict[str, tuple[Decimal, bool, Optional[str]]] = {}
+    latest: dict[str, Budget] = {}
+    overrides: dict[str, Budget] = {}
+    for b in budgets:
+        cat_id = str(b.category_id)
+        if b.is_recurring:
+            running = b.month <= month_start and (b.end_month is None or month_start <= b.end_month)
+            if running and (cat_id not in latest or b.month > latest[cat_id].month):
+                latest[cat_id] = b
+        elif b.month == month_start:
+            overrides[cat_id] = b
+    resolved = dict(latest)
+    resolved.update(overrides)
+    return resolved
 
-    # Query 1: Get effective recurring defaults (most recent per category where month <= M)
-    # Use a subquery to get the max month per category for recurring budgets
-    max_month_subq = (
-        select(
-            Budget.category_id,
-            func.max(Budget.month).label("max_month"),
-        )
-        .where(
-            Budget.workspace_id == workspace_id,
-            Budget.is_recurring == True,  # noqa: E712
-            Budget.month <= month_start,
-        )
-        .group_by(Budget.category_id)
-        .subquery()
+
+async def _budgets_up_to(session: AsyncSession, workspace_id: uuid.UUID, month_start: date) -> list[Budget]:
+    """Every budget that could apply in or after ``month_start``'s month."""
+    result = await session.execute(
+        select(Budget).where(Budget.workspace_id == workspace_id, Budget.month <= month_start)
     )
+    return list(result.scalars().all())
 
-    recurring_result = await session.execute(
-        select(Budget)
-        .join(
-            max_month_subq,
-            and_(
-                Budget.category_id == max_month_subq.c.category_id,
-                Budget.month == max_month_subq.c.max_month,
-            ),
-        )
-        .where(
-            Budget.workspace_id == workspace_id,
-            Budget.is_recurring == True,  # noqa: E712
-        )
-    )
-    for b in recurring_result.scalars().all():
-        budget_map[str(b.category_id)] = (b.amount, True, b.currency)
 
-    # Query 2: Month-specific overrides (take priority over recurring)
-    overrides_result = await session.execute(
-        select(Budget).where(
-            Budget.workspace_id == workspace_id,
-            Budget.is_recurring == False,  # noqa: E712
-            Budget.month == month_start,
-        )
-    )
-    for b in overrides_result.scalars().all():
-        budget_map[str(b.category_id)] = (b.amount, False, b.currency)
-
-    return budget_map
+async def _build_budget_map(
+    session: AsyncSession, workspace_id: uuid.UUID, month_start: date
+) -> dict[str, tuple[Decimal, bool, Optional[str]]]:
+    """Build a map of category_id -> (amount, is_recurring, currency) for the
+    given month (see ``resolve_budgets``)."""
+    resolved = resolve_budgets(await _budgets_up_to(session, workspace_id, month_start), month_start)
+    return {cat_id: (b.amount, b.is_recurring, b.currency) for cat_id, b in resolved.items()}
 
 
 async def get_budgets(
@@ -166,53 +157,30 @@ async def get_budgets(
         return list(result.scalars().all())
 
     month_start = month.replace(day=1)
+    budgets = await _budgets_up_to(session, workspace_id, month_start)
+    resolved = resolve_budgets(budgets, month_start)
+    # Two authors can hold the same slot (a category's month and kind); each keeps a row.
+    slots = {(str(b.category_id), b.month, b.is_recurring) for b in resolved.values()}
+    rows = [b for b in budgets if (str(b.category_id), b.month, b.is_recurring) in slots]
+    return sorted(rows, key=lambda b: b.month, reverse=True)
 
-    # Get month-specific overrides
-    overrides_result = await session.execute(
-        select(Budget).where(
-            Budget.workspace_id == workspace_id,
-            Budget.is_recurring == False,  # noqa: E712
-            Budget.month == month_start,
-        )
-    )
-    overrides = list(overrides_result.scalars().all())
-    override_category_ids = {str(b.category_id) for b in overrides}
 
-    # Get effective recurring defaults for this month
-    max_month_subq = (
-        select(
-            Budget.category_id,
-            func.max(Budget.month).label("max_month"),
-        )
-        .where(
-            Budget.workspace_id == workspace_id,
-            Budget.is_recurring == True,  # noqa: E712
-            Budget.month <= month_start,
-        )
-        .group_by(Budget.category_id)
-        .subquery()
-    )
+def _month_before(month_start: date) -> date:
+    if month_start.month == 1:
+        return month_start.replace(year=month_start.year - 1, month=12)
+    return month_start.replace(month=month_start.month - 1)
 
-    recurring_result = await session.execute(
-        select(Budget)
-        .join(
-            max_month_subq,
-            and_(
-                Budget.category_id == max_month_subq.c.category_id,
-                Budget.month == max_month_subq.c.max_month,
-            ),
-        )
-        .where(
-            Budget.workspace_id == workspace_id,
-            Budget.is_recurring == True,  # noqa: E712
-        )
-    )
-    recurring = [
-        b for b in recurring_result.scalars().all()
-        if str(b.category_id) not in override_category_ids
-    ]
 
-    return sorted(overrides + recurring, key=lambda b: b.month, reverse=True)
+def _check_end_month(month: date, is_recurring: bool, end_month: Optional[date]) -> Optional[date]:
+    """Fork: an end month belongs to a recurring budget and is not before its start."""
+    if end_month is None:
+        return None
+    end_month = end_month.replace(day=1)
+    if not is_recurring:
+        raise ValueError("Only a recurring budget has an end month")
+    if end_month < month:
+        raise ValueError("End month is before the start month")
+    return end_month
 
 
 async def get_budget(
@@ -247,14 +215,16 @@ async def create_budget(
     if known is None:
         raise ValueError("Category not found")
 
+    month = data.month.replace(day=1)
     budget = Budget(
         user_id=user_id,
         workspace_id=workspace_id,
         category_id=data.category_id,
         amount=data.amount,
         currency=await _primary_currency(session, user_id),
-        month=data.month.replace(day=1),
+        month=month,
         is_recurring=data.is_recurring,
+        end_month=_check_end_month(month, data.is_recurring, data.end_month),
     )
     session.add(budget)
     try:
@@ -292,6 +262,7 @@ async def update_budget(
         ):
             currency = editor_currency
 
+    end_given = "end_month" in data.model_fields_set
     if budget.is_recurring and data.effective_month:
         effective = data.effective_month.replace(day=1)
         if effective != budget.month:
@@ -304,14 +275,26 @@ async def update_budget(
                 currency=currency,
                 month=effective,
                 is_recurring=True,
+                # Fork: the end month carries over unless one is given.
+                end_month=_check_end_month(
+                    effective, True, data.end_month if end_given else budget.end_month
+                ),
             )
+            # Fork: the copy replaces this record from its month, so this one
+            # ends the month before (it would otherwise come back after the
+            # copy's end month, see ``resolve_budgets``).
+            if budget.month < effective and (budget.end_month is None or budget.end_month >= effective):
+                budget.end_month = _month_before(effective)
             session.add(new_budget)
             await session.commit()
             await session.refresh(new_budget)
             return new_budget
 
     # Update in place (non-recurring, or same effective-from month)
-    for key, value in data.model_dump(exclude_unset=True, exclude={"effective_month"}).items():
+    changes = data.model_dump(exclude_unset=True, exclude={"effective_month"})
+    if "end_month" in changes:
+        changes["end_month"] = _check_end_month(budget.month, budget.is_recurring, changes["end_month"])
+    for key, value in changes.items():
         setattr(budget, key, value)
     budget.currency = currency
 
@@ -332,46 +315,32 @@ async def delete_budget(
     return True
 
 
-async def get_budget_vs_actual(
+def _month_bounds(month: Optional[date]) -> tuple[date, date]:
+    """First day of ``month`` (default: this month) and of the month after."""
+    if not month:
+        month = app_today().replace(day=1)
+    month_start = month.replace(day=1)
+    if month_start.month == 12:
+        month_end = month_start.replace(year=month_start.year + 1, month=1)
+    else:
+        month_end = month_start.replace(month=month_start.month + 1)
+    return month_start, month_end
+
+
+async def _spending_by_category(
     session: AsyncSession,
     workspace_id: uuid.UUID,
     user_id: uuid.UUID,
-    month: Optional[date] = None,
-) -> list[BudgetVsActual]:
-    if not month:
-        month = app_today().replace(day=1)
-
-    month_start = month.replace(day=1)
-    if month.month == 12:
-        month_end = month.replace(year=month.year + 1, month=1, day=1)
-    else:
-        month_end = month.replace(month=month.month + 1, day=1)
-
-    # Previous month range
-    if month_start.month == 1:
-        prev_month_start = month_start.replace(year=month_start.year - 1, month=12)
-    else:
-        prev_month_start = month_start.replace(month=month_start.month - 1)
-    prev_month_end = month_start
-
-    # Get all categories for this workspace with their groups
-    cats_result = await session.execute(
-        select(Category, CategoryGroup)
-        .outerjoin(CategoryGroup, Category.group_id == CategoryGroup.id)
-        .where(Category.workspace_id == workspace_id)
-    )
-    all_categories = cats_result.all()
-
-    if not all_categories:
-        return []
-
-    # Get budgets for this month (with recurring resolution)
-    budget_map = await _build_budget_map(session, workspace_id, month_start)
-
-    # Viewer's primary currency for FX conversion + reporting mode
-    primary_currency = await _primary_currency(session, user_id)
+    primary_currency: str,
+    accounting_mode: str,
+    range_start: date,
+    range_end: date,
+) -> tuple[dict[str, Decimal], dict[str, Decimal]]:
+    """Net spending per category (id string) over ``[range_start, range_end)``:
+    the actual amount, and the projected one (actual plus the recurring and
+    pending/future rows still to come). Fork: shared by category budgets and
+    budget groups."""
     viewer = await viewer_currency(session, primary_currency)
-    accounting_mode = await get_credit_card_accounting_mode(session)
     report_date = reporting_date_col(accounting_mode)
 
     # Get actual spending by category for this month (exclude transfer pairs)
@@ -393,8 +362,8 @@ async def get_budget_vs_actual(
         )
         .where(
             Transaction.workspace_id == workspace_id,
-            report_date >= month_start,
-            report_date < month_end,
+            report_date >= range_start,
+            report_date < range_end,
             line_category_id().isnot(None),
             report_date <= app_today(),
             Transaction.status == "posted",
@@ -411,7 +380,7 @@ async def get_budget_vs_actual(
 
     # Subtract non-owner shares of own splits — only the user's share counts.
     own_offset = await owner_split_offset_by_category(
-        session, user_id, month_start, month_end,
+        session, user_id, range_start, range_end,
         use_effective_date=accounting_mode == "accrual",
         primary_currency=primary_currency,
         workspace_id=workspace_id,
@@ -432,7 +401,7 @@ async def get_budget_vs_actual(
     )
 
     shared_by_cat = await viewer_shared_spending_by_category(
-        session, user_id, month_start, month_end,
+        session, user_id, range_start, range_end,
         use_effective_date=accounting_mode == "accrual",
         primary_currency=primary_currency,
         exclude_workspace_id=workspace_id,
@@ -454,7 +423,7 @@ async def get_budget_vs_actual(
 
     # Add projected recurring transactions for this month (converted to primary currency)
     projections = await _get_recurring_projections(
-        session, workspace_id, month_start, month_end, accounting_mode=accounting_mode,
+        session, workspace_id, range_start, range_end, accounting_mode=accounting_mode,
     )
     money_back = await money_back_ids(session, [proj["category_id"] for proj in projections])
     for proj in projections:
@@ -471,7 +440,7 @@ async def get_budget_vs_actual(
         projected_spending_map[cat_id] = projected_spending_map.get(cat_id, Decimal("0")) + converted
 
     forecast_transactions = await _get_forecast_transactions(
-        session, workspace_id, month_start, month_end,
+        session, workspace_id, range_start, range_end,
         range_date_col=report_date,
     )
     forecast_fractions = await forecast_owner_share_fractions(
@@ -506,125 +475,47 @@ async def get_budget_vs_actual(
         if total <= 0:
             del projected_spending_map[cat_id]
 
-    # Get previous month spending by category (exclude transfer pairs)
-    # Net spending = Debits - money back (#1177): a credit in an income
-    # category is income, not a refund on it
-    # Use amount_primary for multi-currency support
-    prev_spending_result = await session.execute(
-        with_category_lines(
-            select(
-                line_category_id(),
-                func.sum(
-                    case(
-                        (Transaction.type == "debit", line_primary_or_amount(viewer)),
-                        (is_money_back(line_category_id()), -line_primary_or_amount(viewer)),
-                        else_=0,
-                    )
-                ),
-            ).select_from(Transaction)
-        )
-        .where(
-            Transaction.workspace_id == workspace_id,
-            report_date >= prev_month_start,
-            report_date < prev_month_end,
-            line_category_id().isnot(None),
-            report_date <= app_today(),
-            Transaction.status == "posted",
-            counts_as_user_pnl(line_category_id()),
-        )
-        .group_by(line_category_id())
-    )
-    prev_spending_map: dict[str, Decimal] = {}
-    for row in prev_spending_result.all():
-        prev_spending_map[str(row[0])] = row[1] or Decimal("0")
+    return spending_map, projected_spending_map
 
-    prev_own_offset = await owner_split_offset_by_category(
-        session, user_id, prev_month_start, prev_month_end,
-        use_effective_date=accounting_mode == "accrual",
-        primary_currency=primary_currency,
-        workspace_id=workspace_id,
-    )
-    for cat_uuid, total in prev_own_offset.items():
-        if cat_uuid is None:
-            continue
-        cat_id = str(cat_uuid)
-        prev_spending_map[cat_id] = prev_spending_map.get(cat_id, Decimal("0")) - Decimal(str(total))
 
-    # Same shared-share layer for the previous month so the trend
-    # comparison is apples-to-apples.
-    prev_shared_by_cat = await viewer_shared_spending_by_category(
-        session, user_id, prev_month_start, prev_month_end,
-        use_effective_date=accounting_mode == "accrual",
-        primary_currency=primary_currency,
-        exclude_workspace_id=workspace_id,
-    )
-    if prev_shared_by_cat:
-        prev_shared_cat_map = await resolve_viewer_category_map(
-            session, prev_shared_by_cat.keys(), workspace_id
-        )
-        for cat_uuid, total in prev_shared_by_cat.items():
-            mapped_cat = prev_shared_cat_map.get(cat_uuid) if cat_uuid is not None else None
-            if mapped_cat is None:
-                continue
-            cat_id = str(mapped_cat.id)
-            prev_spending_map[cat_id] = prev_spending_map.get(cat_id, Decimal("0")) + Decimal(str(total))
+async def get_budget_vs_actual(
+    session: AsyncSession,
+    workspace_id: uuid.UUID,
+    user_id: uuid.UUID,
+    month: Optional[date] = None,
+) -> list[BudgetVsActual]:
+    month_start, month_end = _month_bounds(month)
+    prev_month_start = _month_before(month_start)
+    prev_month_end = month_start
 
-    projected_prev_spending_map = dict(prev_spending_map)
-    prev_spending_map = {cat_id: net for cat_id, net in prev_spending_map.items() if net > 0}
+    # Get all categories for this workspace with their groups
+    cats_result = await session.execute(
+        select(Category, CategoryGroup)
+        .outerjoin(CategoryGroup, Category.group_id == CategoryGroup.id)
+        .where(Category.workspace_id == workspace_id)
+    )
+    all_categories = cats_result.all()
 
-    # Add projected recurring transactions for previous month (converted to primary currency)
-    prev_projections = await _get_recurring_projections(
-        session, workspace_id, prev_month_start, prev_month_end, accounting_mode=accounting_mode,
-    )
-    money_back = await money_back_ids(session, [proj["category_id"] for proj in prev_projections])
-    for proj in prev_projections:
-        if not proj["category_id"]:
-            continue
-        if proj["type"] != "debit" and proj["category_id"] not in money_back:
-            continue
-        cat_id = str(proj["category_id"])
-        converted, _ = await convert(
-            session, Decimal(str(proj["amount"])), proj["currency"], primary_currency,
-        )
-        if proj["type"] != "debit":
-            converted = -converted
-        projected_prev_spending_map[cat_id] = projected_prev_spending_map.get(cat_id, Decimal("0")) + converted
+    if not all_categories:
+        return []
 
-    prev_forecast_transactions = await _get_forecast_transactions(
-        session, workspace_id, prev_month_start, prev_month_end,
-        range_date_col=report_date,
+    # Get budgets for this month (with recurring resolution)
+    resolved = resolve_budgets(await _budgets_up_to(session, workspace_id, month_start), month_start)
+    budget_map = {
+        cat_id: (b.amount, b.is_recurring, b.currency, b.end_month) for cat_id, b in resolved.items()
+    }
+
+    # Viewer's primary currency for FX conversion + reporting mode
+    primary_currency = await _primary_currency(session, user_id)
+    accounting_mode = await get_credit_card_accounting_mode(session)
+
+    spending_map, projected_spending_map = await _spending_by_category(
+        session, workspace_id, user_id, primary_currency, accounting_mode, month_start, month_end,
     )
-    prev_forecast_fractions = await forecast_owner_share_fractions(
-        session, user_id, prev_forecast_transactions
+    # The previous month the same way, so the trend comparison is apples-to-apples.
+    prev_spending_map, projected_prev_spending_map = await _spending_by_category(
+        session, workspace_id, user_id, primary_currency, accounting_mode, prev_month_start, prev_month_end,
     )
-    for tx in prev_forecast_transactions:
-        # A pending refund nets its category, as on the dashboard (#1177).
-        parts = [
-            (category_id, category, ratio if tx.type == "debit" else -ratio)
-            for category_id, category, ratio in user_pnl_parts(tx)
-            if category_id is not None and pnl_direction(tx.type, category) == "expense"
-        ]
-        if not parts:
-            continue
-        amount = await viewer.convert(
-            session, tx.user_id, tx.amount_primary, tx.date,
-            currency=tx.currency, amount=tx.amount,
-        )
-        if amount is not None:
-            converted = abs(Decimal(str(amount)))
-        else:
-            converted, _ = await convert(
-                session, Decimal(str(abs(tx.amount))), tx.currency, primary_currency,
-            )
-        converted *= prev_forecast_fractions.get(tx.id, 1)
-        for part_category_id, _, ratio in parts:
-            cat_id = str(part_category_id)
-            projected_prev_spending_map[cat_id] = projected_prev_spending_map.get(cat_id, Decimal("0")) + converted * ratio
-    # A negative owner share can pull a category below zero; like posted
-    # spending, a category that ends up nonpositive drops out.
-    for cat_id, total in list(projected_prev_spending_map.items()):
-        if total <= 0:
-            del projected_prev_spending_map[cat_id]
 
     comparisons = []
     for category, group in all_categories:
@@ -637,7 +528,7 @@ async def get_budget_vs_actual(
         budget_amount = None
         is_recurring = False
         if budget_entry:
-            amount, is_recurring, currency = budget_entry
+            amount, is_recurring, currency, _end = budget_entry
             # Spending is in the viewer's currency, so the limit is too.
             budget_amount = await amount_in_currency(
                 session, amount, currency, primary_currency, month_start
@@ -665,9 +556,203 @@ async def get_budget_vs_actual(
             projected_prev_month_amount=projected_prev,
             percentage_used=percentage,
             is_recurring=is_recurring,
+            end_month=budget_entry[3] if budget_entry else None,
         ))
 
     return sorted(comparisons, key=lambda x: float(x.actual_amount), reverse=True)
+
+
+
+
+# ---------------------------------------------------------------------------
+# Fork: budget groups
+# ---------------------------------------------------------------------------
+
+
+class BudgetGroupConflict(ValueError):
+    """A category is already in another budget group."""
+
+
+async def list_budget_groups(
+    session: AsyncSession, workspace_id: uuid.UUID, month: Optional[date] = None
+) -> list[BudgetGroup]:
+    """Every group, or with ``month`` the groups whose cap holds that month."""
+    result = await session.execute(
+        select(BudgetGroup)
+        .where(BudgetGroup.workspace_id == workspace_id)
+        .order_by(BudgetGroup.name, BudgetGroup.created_at)
+    )
+    groups = list(result.scalars().all())
+    if month is not None:
+        groups = [g for g in groups if g.applies_to(month.replace(day=1))]
+    return groups
+
+
+async def get_budget_group(
+    session: AsyncSession, group_id: uuid.UUID, workspace_id: uuid.UUID
+) -> Optional[BudgetGroup]:
+    result = await session.execute(
+        select(BudgetGroup).where(BudgetGroup.id == group_id, BudgetGroup.workspace_id == workspace_id)
+    )
+    return result.scalar_one_or_none()
+
+
+async def _check_group_categories(
+    session: AsyncSession,
+    workspace_id: uuid.UUID,
+    category_ids: list[uuid.UUID],
+    group_id: Optional[uuid.UUID],
+) -> list[uuid.UUID]:
+    """The members, deduplicated: each a category of the workspace and in no
+    other group."""
+    ids = list(dict.fromkeys(category_ids))
+    if not ids:
+        raise ValueError("A budget group needs at least one category")
+    found = set(
+        (
+            await session.execute(
+                select(Category.id).where(Category.id.in_(ids), Category.workspace_id == workspace_id)
+            )
+        ).scalars()
+    )
+    if len(found) != len(ids):
+        raise ValueError("Category not found")
+    stmt = (
+        select(Category.name, BudgetGroup.name)
+        .join(BudgetGroupCategory, BudgetGroupCategory.category_id == Category.id)
+        .join(BudgetGroup, BudgetGroup.id == BudgetGroupCategory.group_id)
+        .where(BudgetGroupCategory.category_id.in_(ids))
+    )
+    if group_id is not None:
+        stmt = stmt.where(BudgetGroupCategory.group_id != group_id)
+    taken = (await session.execute(stmt)).first()
+    if taken is not None:
+        raise BudgetGroupConflict(f"{taken[0]} is already in the budget group {taken[1]}")
+    return ids
+
+
+async def create_budget_group(
+    session: AsyncSession, workspace_id: uuid.UUID, user_id: uuid.UUID, data: BudgetGroupCreate
+) -> BudgetGroup:
+    ids = await _check_group_categories(session, workspace_id, data.category_ids, None)
+    month = data.month.replace(day=1)
+    group = BudgetGroup(
+        user_id=user_id,
+        workspace_id=workspace_id,
+        name=data.name,
+        amount=data.amount,
+        month=month,
+        is_recurring=data.is_recurring,
+        end_month=_check_end_month(month, data.is_recurring, data.end_month),
+        members=[BudgetGroupCategory(category_id=cat_id) for cat_id in ids],
+    )
+    session.add(group)
+    await session.commit()
+    await session.refresh(group)
+    return group
+
+
+async def update_budget_group(
+    session: AsyncSession, group_id: uuid.UUID, workspace_id: uuid.UUID, data: BudgetGroupUpdate
+) -> Optional[BudgetGroup]:
+    """Changes the group in place: a category is in one group only, so a
+    group is one row. Fork (owner 2026-10-17): a repeating group's new cap
+    with an ``effective_month`` after its own month applies from that month
+    on, as a cap row (``BudgetGroupCap``); the months before keep theirs."""
+    group = await get_budget_group(session, group_id, workspace_id)
+    if group is None:
+        return None
+    changes = data.model_dump(exclude_unset=True, exclude={"effective_month"})
+    if changes.get("amount") is not None and data.effective_month and changes.get("is_recurring", group.is_recurring):
+        effective = data.effective_month.replace(day=1)
+        if effective > (changes.get("month") or group.month).replace(day=1):
+            amount = changes.pop("amount")
+            cap = next((c for c in group.caps if c.month == effective), None)
+            if cap is None:
+                group.caps.append(BudgetGroupCap(month=effective, amount=amount))
+            else:
+                cap.amount = amount
+    for required in ("name", "amount", "month", "is_recurring"):
+        if required in changes and changes[required] is None:
+            raise ValueError(f"{required} is required")
+    category_ids = changes.pop("category_ids", None)
+    if category_ids is not None:
+        ids = await _check_group_categories(session, workspace_id, category_ids, group.id)
+        keep = {m.category_id: m for m in group.members}
+        group.members = [keep.get(cat_id) or BudgetGroupCategory(category_id=cat_id) for cat_id in ids]
+    month = changes["month"].replace(day=1) if changes.get("month") else group.month
+    is_recurring = changes.get("is_recurring", group.is_recurring)
+    end_month = changes.get("end_month", group.end_month)
+    if not is_recurring and "end_month" not in changes:
+        end_month = None  # a single month has no end month
+    if not is_recurring:
+        group.caps = []  # a single month has one cap
+    changes.update(month=month, end_month=_check_end_month(month, is_recurring, end_month))
+    for key, value in changes.items():
+        setattr(group, key, value)
+    await session.commit()
+    await session.refresh(group)
+    return group
+
+
+async def delete_budget_group(session: AsyncSession, group_id: uuid.UUID, workspace_id: uuid.UUID) -> bool:
+    group = await get_budget_group(session, group_id, workspace_id)
+    if group is None:
+        return False
+    await session.delete(group)
+    await session.commit()
+    return True
+
+
+async def get_budget_group_vs_actual(
+    session: AsyncSession,
+    workspace_id: uuid.UUID,
+    user_id: uuid.UUID,
+    month: Optional[date] = None,
+) -> list[BudgetGroupVsActual]:
+    """Each group whose cap holds in the month, against the summed spending of
+    its member categories (the same figures as their category rows)."""
+    month_start, month_end = _month_bounds(month)
+    groups = await list_budget_groups(session, workspace_id, month_start)
+    if not groups:
+        return []
+    primary_currency = await _primary_currency(session, user_id)
+    accounting_mode = await get_credit_card_accounting_mode(session)
+    spending_map, projected_spending_map = await _spending_by_category(
+        session, workspace_id, user_id, primary_currency, accounting_mode, month_start, month_end,
+    )
+    out: list[BudgetGroupVsActual] = []
+    for group in groups:
+        members = [str(cat_id) for cat_id in group.category_ids]
+        actual = sum((spending_map.get(c, Decimal("0")) for c in members), Decimal("0"))
+        projected = sum((projected_spending_map.get(c, Decimal("0")) for c in members), Decimal("0"))
+        amount = group.amount_for(month_start)
+        out.append(BudgetGroupVsActual(
+            id=group.id,
+            name=group.name,
+            amount=amount,
+            month=group.month,
+            is_recurring=group.is_recurring,
+            end_month=group.end_month,
+            category_ids=group.category_ids,
+            actual_amount=actual,
+            projected_amount=projected,
+            percentage_used=(
+                round(float(projected / amount * 100), 1) if amount and amount > 0 else None
+            ),
+        ))
+    return out
+
+
+async def load_budget_plan(
+    session: AsyncSession, workspace_id: uuid.UUID
+) -> tuple[list[Budget], list[BudgetGroup]]:
+    """Fork: every category budget and budget group of the workspace, for
+    resolving month by month (the Forecast's spending estimate)."""
+    budgets = list(
+        (await session.execute(select(Budget).where(Budget.workspace_id == workspace_id))).scalars()
+    )
+    return budgets, await list_budget_groups(session, workspace_id)
 
 
 def _add_months(d: date, n: int) -> date:
