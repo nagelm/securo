@@ -671,7 +671,7 @@ export default function TransactionsPage() {
 
   const { data: recurringList } = useQuery({
     queryKey: ['recurring'],
-    queryFn: recurring.list,
+    queryFn: () => recurring.list(),
     enabled: hasModule('recurring'),
   })
   const recurringById = useMemo(

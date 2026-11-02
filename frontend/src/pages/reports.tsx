@@ -43,6 +43,8 @@ import { moneyMapWindow } from '@/components/reports/money-map-window'
 import { MoneyMapScrubber } from '@/components/reports/MoneyMapScrubber'
 import { CategoryTrendDialog } from '@/components/reports/CategoryTrendDialog'
 import { usePrivacyMode } from '@/hooks/use-privacy-mode'
+import { useSeriesToggle } from '@/hooks/use-series-toggle'
+import { LegendToggle, ToggleLegend } from '@/components/chart-legend-toggle'
 import { useAuth } from '@/contexts/auth-context'
 import { useCollectionFilter } from '@/contexts/collection-filter-context'
 import type { ReportResponse, CategoryTrendItem } from '@/types'
@@ -807,10 +809,11 @@ export default function ReportsPage() {
     return compositionBreakdownData
       .filter((b) => !excludedKeys.has(b.key) && (!activeCompositionGroups || activeCompositionGroups.has(groupOf(b.key))))
       .map((b) => ({
+        key: b.key,
+        group: groupOf(b.key),
         name: t(`reports.${b.key}`, { defaultValue: b.label }),
         value: b.value,
         color: colorMap[b.key] ?? b.color,
-        group: groupOf(b.key),
       }))
   })()
 
@@ -870,6 +873,40 @@ export default function ReportsPage() {
         group: c.group,
       }))
   })()
+
+  // Legend toggles. A hidden series leaves its chart, so the axis rescales to
+  // what is still shown and the tooltip no longer lists it.
+  // Main trend chart: the legend keys are the chart's own data keys, except
+  // cash flow's "balance", which is the solid (past) part of its line.
+  const trendLegendKey = (key: string) => (meta?.type === 'cash_flow' && key === 'balance' ? 'valuePast' : key)
+  const trendToggle = useSeriesToggle(
+    meta?.type === 'income_expenses'
+      ? [...meta.series_keys, 'value']
+      : meta?.type === 'cash_flow'
+        ? [...meta.series_keys.map(trendLegendKey), 'valueForecast']
+        : [],
+  )
+
+  // Evolution chart: one stacked bar per breakdown with any non-zero value,
+  // plus the net worth line.
+  const evolutionSeries = !meta
+    ? []
+    : (meta.type === 'cash_flow'
+        ? [
+            { key: 'inflow', color: 'var(--chart-income)' },
+            { key: 'outflow', color: 'var(--chart-expense)' },
+          ]
+        : meta.series_keys.map((k) => ({ key: k, color: colorMap[k] || 'var(--chart-1)' }))
+      ).filter(({ key }) =>
+        barChartData.some((d) => {
+          const v = d[key]
+          return Array.isArray(v) ? v[0] !== v[1] : typeof v === 'number' && v !== 0
+        })
+      )
+  const evolutionToggle = useSeriesToggle([
+    ...evolutionSeries.map((s) => s.key),
+    ...(meta?.type === 'net_worth' ? ['value'] : []),
+  ])
 
   return (
     <div>
@@ -1311,7 +1348,7 @@ export default function ReportsPage() {
                 </div>
               ) : (
                 meta.series_keys.map((key) => (
-                  <div key={key} className="flex items-center gap-1.5">
+                  <LegendToggle key={key} seriesKey={trendLegendKey(key)} toggle={trendToggle} className="flex items-center gap-1.5">
                     <div
                       className="w-2 h-2 rounded-full"
                       style={{ backgroundColor: colorMap[key] || 'var(--chart-1)' }}
@@ -1319,24 +1356,24 @@ export default function ReportsPage() {
                     <span className="text-[11px] text-muted-foreground">
                       {t(`reports.${key}`, { defaultValue: key })}
                     </span>
-                  </div>
+                  </LegendToggle>
                 ))
               )}
               {meta.type === 'income_expenses' && (
-                <div className="flex items-center gap-1.5">
+                <LegendToggle seriesKey="value" toggle={trendToggle} className="flex items-center gap-1.5">
                   <div className="w-3 h-0 border-t-2 border-dashed" style={{ borderColor: 'var(--chart-1)' }} />
                   <span className="text-[11px] text-muted-foreground">
                     {t('reports.netIncome')}
                   </span>
-                </div>
+                </LegendToggle>
               )}
               {meta.type === 'cash_flow' && (
-                <div className="flex items-center gap-1.5">
+                <LegendToggle seriesKey="valueForecast" toggle={trendToggle} className="flex items-center gap-1.5">
                   <div className="w-3 h-0 border-t-2 border-dashed" style={{ borderColor: 'var(--chart-1)' }} />
                   <span className="text-[11px] text-muted-foreground">
                     {meta.baseline_active ? t('reports.forecastBaseline') : t('reports.forecast')}
                   </span>
-                </div>
+                </LegendToggle>
               )}
             </div>
           )}
@@ -1440,6 +1477,7 @@ export default function ReportsPage() {
                       activeDot={{ r: 4, fill: 'var(--chart-1)' }}
                       isAnimationActive={false}
                       connectNulls={false}
+                      hide={trendToggle.isHidden('valuePast')}
                     />
                     <Area
                       type="monotone"
@@ -1451,6 +1489,7 @@ export default function ReportsPage() {
                       fillOpacity={0.4}
                       dot={false}
                       activeDot={{ r: 4, fill: 'var(--chart-1)' }}
+                      hide={trendToggle.isHidden('valueForecast')}
                     />
                   </AreaChart>
                 </ResponsiveContainer>
@@ -1489,10 +1528,10 @@ export default function ReportsPage() {
                   contentStyle={tooltipStyle}
                 />
                 <ReferenceLine y={0} stroke="var(--border)" strokeDasharray="3 3" />
-                  <Bar dataKey="income" fill={SERIES_COLORS.income} radius={[4, 4, 0, 0]} maxBarSize={20} />
-                  <Bar dataKey="expenses" fill={SERIES_COLORS.expenses} radius={[4, 4, 0, 0]} maxBarSize={20} />
-                  <Bar dataKey="projectedIncome" fill={SERIES_COLORS.projectedIncome} radius={[4, 4, 0, 0]} maxBarSize={20} fillOpacity={0.65} />
-                  <Bar dataKey="projectedExpenses" fill={SERIES_COLORS.projectedExpenses} radius={[4, 4, 0, 0]} maxBarSize={20} fillOpacity={0.65} />
+                  <Bar dataKey="income" fill={SERIES_COLORS.income} radius={[4, 4, 0, 0]} maxBarSize={20} hide={trendToggle.isHidden('income')} />
+                  <Bar dataKey="expenses" fill={SERIES_COLORS.expenses} radius={[4, 4, 0, 0]} maxBarSize={20} hide={trendToggle.isHidden('expenses')} />
+                  <Bar dataKey="projectedIncome" fill={SERIES_COLORS.projectedIncome} radius={[4, 4, 0, 0]} maxBarSize={20} fillOpacity={0.65} hide={trendToggle.isHidden('projectedIncome')} />
+                  <Bar dataKey="projectedExpenses" fill={SERIES_COLORS.projectedExpenses} radius={[4, 4, 0, 0]} maxBarSize={20} fillOpacity={0.65} hide={trendToggle.isHidden('projectedExpenses')} />
                 <Line
                   type="monotone"
                   dataKey="value"
@@ -1501,6 +1540,7 @@ export default function ReportsPage() {
                   strokeDasharray="6 3"
                   dot={false}
                   activeDot={{ r: 4, fill: 'var(--chart-1)' }}
+                  hide={trendToggle.isHidden('value')}
                 />
               </ComposedChart>
             </ResponsiveContainer>
@@ -2074,29 +2114,33 @@ export default function ReportsPage() {
                     iconType="circle"
                     iconSize={8}
                     wrapperStyle={{ fontSize: '12px', paddingTop: '8px' }}
-                    formatter={(value: string) => t(`reports.${value}`, { defaultValue: value })}
+                    content={
+                      <ToggleLegend
+                        iconSize={8}
+                        defaultIcon="circle"
+                        toggle={evolutionToggle}
+                        items={[
+                          ...evolutionSeries.map(({ key, color }) => ({
+                            key,
+                            color,
+                            label: t(`reports.${key}`, { defaultValue: key }),
+                          })),
+                          ...(meta.type === 'net_worth'
+                            ? [{ key: 'value', color: 'var(--chart-income)', label: t('reports.netWorth', { defaultValue: 'Net Worth' }) }]
+                            : []),
+                        ]}
+                      />
+                    }
                   />
                   {(() => {
                     const isNetWorth = meta.type === 'net_worth'
-                    const allSeries = meta.type === 'cash_flow'
-                      ? [
-                          { key: 'inflow', color: 'var(--chart-income)' },
-                          { key: 'outflow', color: 'var(--chart-expense)' },
-                        ]
-                      : meta.series_keys.map((k) => ({ key: k, color: colorMap[k] || 'var(--chart-1)' }))
-                    const filteredSeries = allSeries.filter(({ key }) =>
-                      barChartData.some((d) => {
-                        const v = d[key]
-                        return Array.isArray(v)
-                          ? v[0] !== v[1]
-                          : typeof v === 'number' && v !== 0
-                      })
-                    )
-                    const positiveKeys = isNetWorth ? filteredSeries.filter(({ key }) => !NEGATIVE_SERIES.has(key)) : filteredSeries
-                    const negativeKeys = isNetWorth ? filteredSeries.filter(({ key }) => NEGATIVE_SERIES.has(key)) : []
+                    // The rounded top goes on the last bar still shown in each stack.
+                    const shownSeries = evolutionSeries.filter(({ key }) => !evolutionToggle.isHidden(key))
+                    const positiveKeys = isNetWorth ? shownSeries.filter(({ key }) => !NEGATIVE_SERIES.has(key)) : shownSeries
+                    const negativeKeys = isNetWorth ? shownSeries.filter(({ key }) => NEGATIVE_SERIES.has(key)) : []
                     const lastPositiveKey = positiveKeys.at(-1)?.key ?? null
                     const lastNegativeKey = negativeKeys.at(-1)?.key ?? null
-                    return filteredSeries.map(({ key, color }) => {
+                    return evolutionSeries.map(({ key, color }) => {
                       const isCashFlowChart = meta.type === 'cash_flow'
                       let radius: [number, number, number, number] = [0, 0, 0, 0]
                       if (isNetWorth && NEGATIVE_SERIES.has(key) && key === lastNegativeKey) {
@@ -2112,6 +2156,7 @@ export default function ReportsPage() {
                           fill={color}
                           radius={radius}
                           maxBarSize={32}
+                          hide={evolutionToggle.isHidden(key)}
                           shape={isCashFlowChart
                             ? (props: BarShapeProps) => (
                                 <Rectangle
@@ -2143,6 +2188,7 @@ export default function ReportsPage() {
                       dot={false}
                       activeDot={{ r: 4, fill: 'var(--chart-income)' }}
                       isAnimationActive={false}
+                      hide={evolutionToggle.isHidden('value')}
                     />
                   )}
                 </ComposedChart>

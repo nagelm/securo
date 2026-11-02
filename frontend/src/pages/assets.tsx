@@ -95,6 +95,8 @@ import { getAssetLabel } from '@/lib/asset-label'
 import { LinkTickerDialog } from '@/components/link-ticker-dialog'
 import { LOAN_COLLATERAL_TYPES } from '@/lib/property-equity'
 import { usePrivacyMode } from '@/hooks/use-privacy-mode'
+import { useSeriesToggle } from '@/hooks/use-series-toggle'
+import { LegendToggle } from '@/components/chart-legend-toggle'
 import { useAuth } from '@/contexts/auth-context'
 import { useWorkspace } from '@/contexts/workspace-context'
 import { useCollapsedState } from '@/contexts/collapsed-state'
@@ -2956,6 +2958,17 @@ function PortfolioChart({ data: grossData, invested, valueBasisIds, wallets, cur
       : (hasInvested ? invested![invested!.length - 1].amount : 0)
   const gain = Math.round((displayedTotal - displayedInvested) * 100) / 100 || 0
   const showInvestedLine = isStacked && hasInvested
+  // Legend toggles. A hidden series leaves the chart and the tooltip, and the
+  // total (stacked top and tooltip) counts only what is still shown, so the
+  // axis rescales to it.
+  const seriesToggle = useSeriesToggle(sortedSeries.map(s => s.key))
+  const shownSeries = sortedSeries.filter(s => !seriesToggle.isHidden(s.key))
+  const chartTrend = seriesToggle.anyHidden
+    ? chartData.map((row) => ({
+        ...row,
+        _total: shownSeries.reduce((sum, s) => sum + ((row[s.key] as number) ?? 0), 0),
+      }))
+    : chartData
 
   return (
     <div className="border border-border rounded-xl bg-card shadow-sm p-5">
@@ -3061,7 +3074,7 @@ function PortfolioChart({ data: grossData, invested, valueBasisIds, wallets, cur
       ) : (
       <div className="h-56">
         <ResponsiveContainer width="100%" height="100%">
-          <AreaChart data={chartData} margin={{ top: 4, right: 12, left: 0, bottom: 0 }}>
+          <AreaChart data={chartTrend} margin={{ top: 4, right: 12, left: 0, bottom: 0 }}>
             <defs>
               {isStacked && sortedSeries.map(s => (
                 <linearGradient key={s.key} id={`portfolio-grad-${s.key}`} x1="0" y1="0" x2="0" y2="1">
@@ -3105,7 +3118,7 @@ function PortfolioChart({ data: grossData, invested, valueBasisIds, wallets, cur
                 if (!row) return null
                 const dateTotal = (row._total as number) ?? 0
                 const dateInvested = (row._invested as number) ?? 0
-                const items = (mode === 'total' ? [] : sortedSeries)
+                const items = (mode === 'total' ? [] : shownSeries)
                   .map(s => {
                     const val = (row[s.key] as number) ?? 0
                     return { key: s.key, name: s.name, value: val, color: s.color }
@@ -3155,6 +3168,7 @@ function PortfolioChart({ data: grossData, invested, valueBasisIds, wallets, cur
                 fill={isStacked ? `url(#portfolio-grad-${s.key})` : 'none'}
                 dot={false}
                 activeDot={{ r: 3, strokeWidth: 1.5, fill: 'var(--card)' }}
+                hide={seriesToggle.isHidden(s.key)}
               />
             ))}
             {/* Hidden total for tooltip. Kept out of the chart in line mode so the
@@ -3180,10 +3194,10 @@ function PortfolioChart({ data: grossData, invested, valueBasisIds, wallets, cur
       {filteredTrend.length > 0 && (
         <div className="flex flex-wrap gap-x-4 gap-y-1 mt-3 px-1">
           {sortedSeries.map(s => (
-            <div key={s.key} className="flex items-center gap-1.5">
+            <LegendToggle key={s.key} seriesKey={s.key} toggle={seriesToggle} className="flex items-center gap-1.5">
               <div className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: s.color }} />
               <span className="text-[11px] text-muted-foreground">{s.name}</span>
-            </div>
+            </LegendToggle>
           ))}
           {showInvestedLine && (
             <div className="flex items-center gap-1.5" title={t('assets.chartInvestedHint')}>

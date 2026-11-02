@@ -62,6 +62,7 @@ import { useAuth } from '@/contexts/auth-context'
 import { useWorkspace } from '@/contexts/workspace-context'
 import { formatCurrency } from '@/lib/format'
 import { countryName } from '@/lib/country-name'
+import { nthOccurrence, remainingCount } from '@/lib/recurring-schedule'
 
 const TH = 'text-xs font-medium text-muted-foreground py-3'
 
@@ -190,9 +191,10 @@ export function RecurringTab() {
   const [deletingRecurring, setDeletingRecurring] = useState<RecurringTransaction | null>(null)
   const [historySeries, setHistorySeries] = useState<RecurringTransaction | null>(null)
 
+  // Fork (owner 2026-10-15): every recurring item, one kind, listed here.
   const { data: recurringList, isError: recurringListFailed } = useQuery({
     queryKey: ['recurring'],
-    queryFn: recurringApi.list,
+    queryFn: () => recurringApi.list(),
   })
 
   // `?source=detected` (the notification's link, ADR 0077) shows only the
@@ -334,6 +336,17 @@ export function RecurringTab() {
 
   const nextDateLabel = (rt: RecurringTransaction) =>
     new Date((rt.next_due_date ?? rt.next_occurrence) + 'T00:00:00').toLocaleDateString(dateLocale)
+  const accountLabel = (id: string | null | undefined) =>
+    getAccountName(accountsList?.find((a) => a.id === id) ?? { name: '—' })
+  const longDate = (iso: string) =>
+    new Date(iso + 'T00:00:00').toLocaleDateString(dateLocale, { day: 'numeric', month: 'short', year: 'numeric' })
+  // Fork: how a schedule ends: its last date and the payments still to come.
+  const endNote = (rt: RecurringTransaction) => {
+    if (!rt.end_date) return null
+    const left = rt.is_active ? remainingCount(rt) : 0
+    if (!left) return t('recurring.endedOn', { date: longDate(rt.end_date) })
+    return `${t('recurring.untilDate', { date: longDate(rt.end_date) })} · ${t('recurring.leftCount', { count: left })}`
+  }
 
   return (
     <>
@@ -403,29 +416,60 @@ export function RecurringTab() {
               {shownList.map((rt) => (
                 <tr key={rt.id} className="border-b border-border last:border-0 hover:bg-muted transition-colors">
                   <td className="py-3 ps-4 sm:ps-5 text-sm font-medium text-foreground">
-                    <span className="inline-flex flex-wrap items-center gap-2">
-                      {rt.description}
-                      {isSplitByCategory(rt) && <CategorySplitBadge tx={rt} />}
-                      {rt.source === 'detected' && (
-                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full border bg-primary/5 text-primary border-primary/20">
-                          {t('recurring.detected')}
+                    {/* Fork: the payee's icon or logo, as on the transactions list. */}
+                    <div className="flex items-center gap-2 md:gap-3">
+                      <PayeeIcon
+                        icon={rt.payee_icon}
+                        logoUrl={rt.payee_logo_url}
+                        fallbackIcon={categoryById.get(rt.category_id ?? '')?.icon}
+                        fallbackColor={categoryById.get(rt.category_id ?? '')?.color}
+                        size="md"
+                      />
+                      <div className="min-w-0">
+                        <span className="inline-flex flex-wrap items-center gap-2">
+                          {rt.description}
+                          {isSplitByCategory(rt) && <CategorySplitBadge tx={rt} />}
+                          {rt.source === 'detected' && (
+                            <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full border bg-primary/5 text-primary border-primary/20">
+                              {t('recurring.detected')}
+                            </span>
+                          )}
                         </span>
-                      )}
-                    </span>
-                    {/* Below md the frequency and next date columns are hidden,
-                        and below sm the status one: they sit under the name. */}
-                    <div className="md:hidden mt-1 flex flex-col items-start gap-0.5 text-[11px] font-normal text-muted-foreground">
-                      {!rt.is_active && (
-                        <span className="sm:hidden font-semibold px-2 py-0.5 rounded-full border bg-muted text-foreground border-border">
-                          {t('recurring.inactive')}
-                        </span>
-                      )}
-                      <span>{frequencyLabel(rt.frequency)}</span>
-                      <span className="tabular-nums whitespace-nowrap">{nextDateLabel(rt)}</span>
+                        {rt.transfer_account_id && (
+                          <div className="text-[11px] font-normal text-muted-foreground" data-testid="recurring-transfer">
+                            {t('recurring.transferRowNote', {
+                              from: accountLabel(rt.account_id),
+                              to: accountLabel(rt.transfer_account_id),
+                            })}
+                          </div>
+                        )}
+                        {endNote(rt) && (
+                          <div className="text-[11px] font-normal text-muted-foreground" data-testid="recurring-end">
+                            {endNote(rt)}
+                          </div>
+                        )}
+                        {/* Below md the frequency and next date columns are hidden,
+                            and below sm the status one: they sit under the name. */}
+                        <div className="md:hidden mt-1 flex flex-col items-start gap-0.5 text-[11px] font-normal text-muted-foreground">
+                          {!rt.is_active && (
+                            <span className="sm:hidden font-semibold px-2 py-0.5 rounded-full border bg-muted text-foreground border-border">
+                              {t('recurring.inactive')}
+                            </span>
+                          )}
+                          <span>{frequencyLabel(rt.frequency)}</span>
+                          <span className="tabular-nums whitespace-nowrap">{nextDateLabel(rt)}</span>
+                        </div>
+                      </div>
                     </div>
                   </td>
-                  <td className={`py-3 text-xs sm:text-sm font-bold tabular-nums ${rt.type === 'credit' ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'}`}>
-                    {mask(ltrAmount(`${rt.type === 'credit' ? '+' : '−'}${formatCurrency(rt.amount, rt.currency, locale)}`))}
+                  {/* Fork: a transfer between own accounts moves money, so it has no sign. */}
+                  <td className={cn(
+                    'py-3 text-xs sm:text-sm font-bold tabular-nums',
+                    rt.transfer_account_id
+                      ? 'text-foreground'
+                      : rt.type === 'credit' ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400',
+                  )}>
+                    {mask(ltrAmount(`${rt.transfer_account_id ? '' : rt.type === 'credit' ? '+' : '−'}${formatCurrency(rt.amount, rt.currency, locale)}`))}
                     {rt.currency !== userCurrency && rt.amount_primary != null && (
                       <div className="flex items-center gap-1 text-[11px] font-normal text-muted-foreground">
                         <span>{mask(formatCurrency(rt.amount_primary, userCurrency, locale))}</span>
@@ -793,7 +837,11 @@ function RecurringFormFields({
       : [{ code: currency, symbol: currency, name: currency, flag: '' }, ...list]
     return options
   }, [supportedCurrencies, userCurrency, currency])
-  const [type, setType] = useState<'debit' | 'credit'>(recurring?.type ?? initial?.type ?? 'debit')
+  // Fork: a standard item can be a transfer to another own account.
+  const [type, setType] = useState<'debit' | 'credit' | 'transfer'>(
+    recurring?.transfer_account_id ? 'transfer' : recurring?.type ?? initial?.type ?? 'debit',
+  )
+  const [transferTo, setTransferTo] = useState(recurring?.transfer_account_id ?? '')
   const [frequency, setFrequency] = useState(recurring?.frequency ?? initial?.frequency ?? 'monthly')
   const [weekendAdjustment, setWeekendAdjustment] = useState<RecurringTransaction['weekend_adjustment']>(
     recurring?.weekend_adjustment ?? initial?.weekend_adjustment ?? 'none'
@@ -855,6 +903,11 @@ function RecurringFormFields({
   const useBusinessDay = monthBased && dayRule === 'business'
   const [startDate, setStartDate] = useState(recurring?.start_date ?? initial?.start_date ?? localDateString())
   const [endDate, setEndDate] = useState(recurring?.end_date ?? initial?.end_date ?? '')
+  // Fork: how the schedule ends: never, on a date, or after a number of payments.
+  const [ends, setEnds] = useState<'never' | 'on_date' | 'after'>(
+    (recurring?.end_date ?? initial?.end_date) ? 'on_date' : 'never',
+  )
+  const [endCount, setEndCount] = useState('')
   const [categoryId, setCategoryId] = useState(recurring?.category_id ?? initial?.category_id ?? '')
   const [payeeId, setPayeeId] = useState(recurring?.payee_id ?? '')
   const [accountId, setAccountId] = useState(recurring?.account_id ?? initial?.account_id ?? '')
@@ -897,13 +950,20 @@ function RecurringFormFields({
     setLineRows(null)
   }
 
+  const isTransfer = type === 'transfer'
+  const count = parseInt(endCount, 10)
+  const lastByCount = ends === 'after' && count >= 1 && startDate
+    ? nthOccurrence(startDate, frequency, count, dayOfMonth ? parseInt(dayOfMonth) : null)
+    : null
+  const finalEnd = ends === 'on_date' ? endDate || null : ends === 'after' ? lastByCount : null
+  const dateLocale = useDateLocale()
   // ISO dates compare as text. Ending on the start day is one occurrence.
-  const endBeforeStart = endDate !== '' && endDate < startDate
+  const endBeforeStart = ends === 'on_date' && endDate !== '' && endDate < startDate
   // A bill an older version saved ending before its start still shows the
   // error, but only a change of its dates is blocked: pausing or renaming it
   // saves, and the unchanged dates stay out of the edit the API checks.
   const datesChanged =
-    !recurring || startDate !== recurring.start_date || endDate !== (recurring.end_date ?? '')
+    !recurring || startDate !== recurring.start_date || (finalEnd ?? '') !== (recurring.end_date ?? '')
   const selectClass = 'w-full border border-border rounded-lg px-3 py-2 text-sm bg-card text-foreground hover:bg-muted/50 focus:outline-none focus:ring-2 focus:ring-primary'
 
   return (
@@ -915,7 +975,7 @@ function RecurringFormFields({
           description,
           amount: parsedAmount,
           currency,
-          type,
+          type: isTransfer ? 'debit' : type,
           frequency,
           weekend_adjustment: weekendAdjustment,
           day_of_month: dayOfMonth ? parseInt(dayOfMonth) : null,
@@ -927,12 +987,14 @@ function RecurringFormFields({
           grace_days: graceDays ? parseInt(graceDays) : 0,
           amount_tolerance_percent: amountTolerance ? parseFloat(amountTolerance) : 0,
           match_keywords: matchKeywords.trim() || null,
-          ...(datesChanged ? { start_date: startDate, end_date: endDate || null } : {}),
+          ...(datesChanged ? { start_date: startDate, end_date: finalEnd } : {}),
           category_id: lineRows ? null : categoryId || null,
           payee_id: payeeId || null,
           account_id: selectedAccountId || null,
+          // Fork: a transfer to another own account; null makes it a plain payment.
+          transfer_account_id: isTransfer ? transferTo || null : null,
           is_active: isActive,
-          auto_generate: autoGenerate,
+          auto_generate: isTransfer ? false : autoGenerate,
           ...(lineRows
             ? { category_lines: buildLinesPayload(lineRows, lineShareType, displayLocale) }
             : hadInitialLines
@@ -986,10 +1048,11 @@ function RecurringFormFields({
             id="recurring-type"
             className={selectClass}
             value={type}
-            onValueChange={(value) => setType(value as 'debit' | 'credit')}
+            onValueChange={(value) => setType(value as 'debit' | 'credit' | 'transfer')}
           >
             <SelectItem value="debit">{t('recurring.expense')}</SelectItem>
             <SelectItem value="credit">{t('recurring.income')}</SelectItem>
+            <SelectItem value="transfer">{t('recurring.transfer')}</SelectItem>
           </RecurringSelect>
         </div>
       </div>
@@ -1123,15 +1186,29 @@ function RecurringFormFields({
           <DatePickerInput id="recurring-start-date" labelledBy="recurring-start-date-label" value={startDate} onChange={setStartDate} className="w-full justify-start" />
         </div>
         <div className="space-y-2">
-          <Label id="recurring-end-date-label" htmlFor="recurring-end-date">{t('recurring.endDate')}</Label>
+          <Label htmlFor="recurring-ends">{t('recurring.ends')}</Label>
+          <RecurringSelect
+            id="recurring-ends"
+            className={selectClass}
+            value={ends}
+            onValueChange={(value) => setEnds(value as 'never' | 'on_date' | 'after')}
+          >
+            <SelectItem value="never">{t('recurring.endsNever')}</SelectItem>
+            <SelectItem value="on_date">{t('recurring.endsOnDate')}</SelectItem>
+            <SelectItem value="after">{t('recurring.endsAfter')}</SelectItem>
+          </RecurringSelect>
+        </div>
+      </div>
+      {ends === 'on_date' && (
+        <div className="space-y-2">
+          <Label id="recurring-end-date-label" htmlFor="recurring-end-date">{t('recurring.endDateLabel')}</Label>
           <DatePickerInput
             id="recurring-end-date"
-            clearable
             value={endDate}
             onChange={setEndDate}
             minDate={startDate}
             labelledBy="recurring-end-date-label"
-            placeholder={t('recurring.endDate')}
+            placeholder={t('recurring.endDateLabel')}
             className="w-full justify-start"
           />
           {endBeforeStart && (
@@ -1140,7 +1217,26 @@ function RecurringFormFields({
             </p>
           )}
         </div>
-      </div>
+      )}
+      {ends === 'after' && (
+        <div className="space-y-2">
+          <Label htmlFor="recurring-end-count">{t('recurring.endsAfterCount')}</Label>
+          <Input
+            id="recurring-end-count"
+            type="number"
+            min="1"
+            step="1"
+            value={endCount}
+            onChange={(e) => setEndCount(e.target.value)}
+            required
+          />
+          {lastByCount && (
+            <p className="text-xs text-muted-foreground" data-testid="recurring-last-payment">
+              {t('recurring.endsLastPayment', { date: new Date(lastByCount + 'T00:00:00').toLocaleDateString(dateLocale) })}
+            </p>
+          )}
+        </div>
+      )}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div className="space-y-2">
           <div className="flex items-center justify-between min-h-5">
@@ -1179,7 +1275,7 @@ function RecurringFormFields({
           )}
         </div>
         <div className="space-y-2">
-          <Label htmlFor="recurring-account">{t('recurring.account')}</Label>
+          <Label htmlFor="recurring-account">{isTransfer ? t('recurring.fromAccount') : t('recurring.account')}</Label>
           <RecurringSelect
             id="recurring-account"
             className={selectClass}
@@ -1215,6 +1311,23 @@ function RecurringFormFields({
           categories={categories}
           groups={categoryGroups}
         />
+      )}
+      {isTransfer && (
+        <div className="space-y-2">
+          <Label htmlFor="recurring-transfer-to">{t('recurring.transferTo')}</Label>
+          <RecurringSelect
+            id="recurring-transfer-to"
+            className={selectClass}
+            value={transferTo}
+            onValueChange={(value) => setTransferTo(value)}
+            placeholder={t('recurring.noAccount')}
+            required
+          >
+            {sortedAccounts.filter((acc) => acc.id !== accountId).map((acc) => (
+              <SelectItem key={acc.id} value={acc.id}>{getAccountName(acc)}</SelectItem>
+            ))}
+          </RecurringSelect>
+        </div>
       )}
       <div className="space-y-3 rounded-lg border border-border p-3">
         <div>

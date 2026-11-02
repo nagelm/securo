@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.transaction import Transaction
 from app.models.category import Category
 from app.services._query_filters import (
+    counts_as_pnl,
     counts_as_spending,
     is_income,
     is_money_back,
@@ -38,7 +39,12 @@ from mcp_server.tools._helpers import num, parse_bool, parse_date, parse_uuid_li
         "list_transactions and P&L reports); to reconcile full table counts "
         "when pending rows or transfers exist, pass "
         "include_opening_balance=true alongside status='all' and "
-        "exclude_transfers=false."
+        "exclude_transfers=false. "
+        "With tx_type (expense or income) only rows that count in income and "
+        "expense reports are summed, whatever exclude_transfers says: paired "
+        "transfers (including loan principal repayments), transfer-like and "
+        "ignored categories and credits on loans are left out, and opening "
+        "balances unless include_opening_balance is true."
     ),
     parameters={
         "type": "object",
@@ -53,7 +59,7 @@ from mcp_server.tools._helpers import num, parse_bool, parse_date, parse_uuid_li
             "category_ids": {"type": "array", "items": {"type": "string", "format": "uuid"}},
             "payee_id": {"type": "string", "format": "uuid", "description": "Restrict to a single payee — useful for 'how much did I spend at X?'"},
             "currency": {"type": "string", "description": "Restrict to one native currency (BRL, USD, EUR, ...)"},
-            "tx_type": {"type": "string", "enum": ["expense", "income"], "description": "Filter to expenses or income only. A credit filed in a category without is_income is money back: it counts with the expenses, as a negative amount, not with income."},
+            "tx_type": {"type": "string", "enum": ["expense", "income"], "description": "Filter to expenses or income only. A credit filed in a category without is_income is money back: it counts with the expenses, as a negative amount, not with income. Expense and income totals count as the income/expense reports do (transfers and loan principal never count)."},
             "description_contains": {"type": "string", "description": "Case-insensitive substring match against the transaction description — use this to scope to a merchant/keyword like 'uber', 'spotify', 'amigos do bem'."},
             "status": {"type": "string", "enum": ["posted", "pending", "all"], "default": "posted", "description": "Default 'posted' = only money that already moved. Use 'pending' for scheduled/recurring not yet settled, or 'all' to include both."},
             "exclude_transfers": {"type": "boolean", "default": True, "description": "Leave out transfers: paired transfer legs and rows in a category flagged treat_as_transfer."},
@@ -193,6 +199,11 @@ async def aggregate(
         # Paired transfers and rows in a `treat_as_transfer` category, the
         # same transfers the reports leave out of income and expenses.
         q = q.where(is_not_transfer(category_col))
+    if tx_type in ("expense", "income"):
+        # An expense or income total is a P&L figure: apply the reports'
+        # filter regardless of exclude_transfers, or the cash leg of a loan
+        # repayment (principal) would be summed as spending.
+        q = q.where(counts_as_pnl(category_col))
 
     if not include_opening_balance:
         # Synthetic opening-balance rows seed an account's initial balance

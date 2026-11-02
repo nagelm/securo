@@ -1,9 +1,21 @@
-import { describe, expect, it } from 'vitest'
-import { screen } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+import { screen, waitFor } from '@testing-library/react'
+import { createElement, type ComponentProps } from 'react'
 
 import { AgentChart, type ChartSpec } from '@/components/agents/agent-chart'
 import { formatCurrency } from '@/lib/format'
 import { renderWithProviders } from '@/test/utils'
+
+// Fork: the responsive container keeps the global setup's test viewport.
+vi.mock('recharts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('recharts')>()
+  return {
+    ...actual,
+    ResponsiveContainer(props: ComponentProps<typeof actual.ResponsiveContainer>) {
+      return createElement(actual.ResponsiveContainer, { initialDimension: { width: 800, height: 300 }, ...props })
+    },
+  }
+})
 
 const parts = (type: ChartSpec['type']): ChartSpec => ({
   type,
@@ -34,5 +46,26 @@ describe('AgentChart breakdown', () => {
     const widths = screen.getAllByRole('listitem').map((row) => parseFloat(row.querySelector<HTMLElement>('[aria-hidden] > div')!.style.width))
     expect(widths[1]).toBeCloseTo(0.9)
     expect(widths[2]).toBeCloseTo(0.1)
+  })
+})
+
+describe('AgentChart legend (fork)', () => {
+  it('a line legend click hides that line', async () => {
+    const { container, user } = renderWithProviders(
+      <AgentChart
+        spec={{
+          type: 'line',
+          data: [{ x: 'Jan', a: 1, b: 5 }, { x: 'Feb', a: 2, b: 6 }],
+          series: [{ key: 'a', name: 'Alpha' }, { key: 'b', name: 'Beta' }],
+        }}
+      />,
+    )
+    await waitFor(() => expect(container.querySelectorAll('.recharts-line')).toHaveLength(2))
+
+    await user.click(screen.getByRole('button', { name: 'Beta' }))
+    await waitFor(() => expect(container.querySelectorAll('.recharts-line')).toHaveLength(1))
+
+    await user.click(screen.getByRole('button', { name: 'Beta' }))
+    await waitFor(() => expect(container.querySelectorAll('.recharts-line')).toHaveLength(2))
   })
 })
